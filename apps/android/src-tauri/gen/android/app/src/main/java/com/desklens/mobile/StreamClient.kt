@@ -70,7 +70,7 @@ object StreamClient {
                     .put("device_id", Build.MODEL + "-" + UUID.randomUUID().toString().take(8))
                     .put("device_name", Build.MANUFACTURER + " " + Build.MODEL)
                     .put("model", Build.MODEL)
-                    .put("app_version", "0.1.0")
+                    .put("app_version", BuildConfig.VERSION_NAME)
                 sendControl(hello)
 
                 while (connected.get()) {

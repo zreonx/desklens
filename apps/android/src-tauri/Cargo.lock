@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "desklens-android"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "desklens-protocol",
  "serde",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "desklens-protocol"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "hmac",

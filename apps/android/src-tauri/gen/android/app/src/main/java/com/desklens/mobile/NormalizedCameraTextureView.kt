@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.view.Display
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
@@ -71,12 +73,15 @@ class NormalizedCameraTextureView(context: Context) : TextureView(context),
     }
 
     private fun displayRotation(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            context.display.rotation
-        } else {
+        this.display?.let { return it.rotation }
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.let { return it.rotation }
+        return try {
             @Suppress("DEPRECATION")
             (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
                 ?: Surface.ROTATION_0
+        } catch (_: Exception) {
+            Surface.ROTATION_0
         }
     }
 

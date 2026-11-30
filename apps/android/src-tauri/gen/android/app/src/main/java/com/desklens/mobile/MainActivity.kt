@@ -13,12 +13,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.OrientationEventListener
 import android.view.Surface
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
@@ -28,6 +31,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
+    private var rootContainer: FrameLayout? = null
     private var previewView: NormalizedCameraTextureView? = null
     private var webViewRef: WebView? = null
     private var pendingActionAfterPermission: (() -> Unit)? = null
@@ -42,6 +46,7 @@ class MainActivity : TauriActivity() {
             navigationBarStyle = SystemBarStyle.dark(bgDark)
         )
         super.onCreate(savedInstanceState)
+        window.decorView.setBackgroundColor(bgDark)
 
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
@@ -120,12 +125,18 @@ class MainActivity : TauriActivity() {
     }
 
     private fun currentDisplayRotation(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display?.rotation ?: Surface.ROTATION_0
-        } else {
-            @Suppress("DEPRECATION")
-            (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
-                ?: Surface.ROTATION_0
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.let { return it.rotation }
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_0
+            } else {
+                @Suppress("DEPRECATION")
+                (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+                    ?: Surface.ROTATION_0
+            }
+        } catch (_: Exception) {
+            Surface.ROTATION_0
         }
     }
 
@@ -135,9 +146,8 @@ class MainActivity : TauriActivity() {
         }
         previewView?.refreshTransform()
         emitRotationState()
-        webViewRef?.parent?.let { p ->
-            if (p is ViewGroup) ViewCompat.requestApplyInsets(p)
-        }
+        val target: ViewGroup? = rootContainer ?: (webViewRef?.parent as? ViewGroup)
+        target?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     private fun emitRotationState() {
@@ -158,41 +168,81 @@ class MainActivity : TauriActivity() {
         syncViewsOnRotate()
     }
 
+    private fun installSafeAreaInsets(container: ViewGroup) {
+        ViewCompat.setOnApplyWindowInsetsListener(container) { v, windowInsets ->
+            val sysBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(sysBars.left, sysBars.top, sysBars.right, maxOf(sysBars.bottom, ime.bottom))
+            WindowInsetsCompat.CONSUMED
+        }
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                ViewCompat.requestApplyInsets(v)
+            }
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
+        if (container.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(container)
+        }
+    }
+
+    override fun setContentView(view: View?) {
+        if (view is WebView) {
+            val bgDark = Color.parseColor("#0B0F17")
+            val container = FrameLayout(this).apply {
+                setBackgroundColor(bgDark)
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            val camView = previewView ?: NormalizedCameraTextureView(this).also { previewView = it }
+            (camView.parent as? ViewGroup)?.removeView(camView)
+            container.addView(
+                camView,
+                0,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.setBackgroundColor(Color.TRANSPARENT)
+            container.addView(
+                view,
+                1,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+
+            rootContainer = container
+            installSafeAreaInsets(container)
+            super.setContentView(container)
+        } else {
+            super.setContentView(view)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        rootContainer?.let { ViewCompat.requestApplyInsets(it) }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         webViewRef = webView
         webView.setBackgroundColor(Color.TRANSPARENT)
-
-        val parent = webView.parent as? ViewGroup
-        if (parent != null) {
-            parent.setBackgroundColor(Color.parseColor("#0B0F17"))
-            if (previewView == null) {
-                val camView = NormalizedCameraTextureView(this)
-                previewView = camView
-                parent.addView(
-                    camView,
-                    0,
-                    ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
-            }
-
-            // Enforce safe-area padding natively on the parent container so controls NEVER touch
-            // the notch/status bar or the bottom navigation bar in portrait or landscape.
-            ViewCompat.setOnApplyWindowInsetsListener(parent) { v, windowInsets ->
-                val insets = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-                )
-                v.setPadding(insets.left, insets.top, insets.right, insets.bottom)
-                WindowInsetsCompat.CONSUMED
-            }
-            ViewCompat.requestApplyInsets(parent)
-        }
-
         webView.addJavascriptInterface(Bridge(), "DeskLensNative")
+        (webView.parent as? ViewGroup)?.let { parent ->
+            installSafeAreaInsets(parent)
+        }
     }
 
     override fun onDestroy() {
