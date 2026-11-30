@@ -12,13 +12,13 @@
     <header class="app-bar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
-        <div>
+        <div class="brand-text">
           <h1>DeskLens</h1>
-          <p class="caption">Phone Webcam</p>
+          <span class="brand-sub">Phone Webcam</span>
         </div>
       </div>
       <button id="refreshBtn" class="icon-btn" type="button" aria-label="Scan for PCs">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           <polyline points="21 3 21 9 15 9" />
         </svg>
@@ -28,74 +28,78 @@
     <main class="home-content">
       <section class="section">
         <div class="section-head">
-          <h2>Connect to PC</h2>
-          <span id="scanState" class="caption">Scanning</span>
+          <h2>Nearby PCs</h2>
+          <span id="scanState" class="section-meta">Scanning…</span>
         </div>
         <div id="hostList" class="host-list">
-          <div class="empty-card">
+          <div class="empty-state">
             <p class="empty-title">Searching local network &amp; USB</p>
-            <p class="caption">Open DeskLens on your PC and tap here to start.</p>
+            <p class="empty-sub">Keep DeskLens open on your PC to connect.</p>
           </div>
         </div>
       </section>
 
-      <section class="card">
+      <section class="section section-divider">
         <div class="section-head">
-          <h2>Camera Setup</h2>
-          <span id="presetSummary" class="caption">720p · 30 FPS · Auto</span>
+          <h2>Camera</h2>
+          <span id="presetSummary" class="section-meta tabular">720p · 30 FPS · Auto</span>
         </div>
 
-        <div class="field">
-          <span class="field-label">Quality</span>
-          <div class="seg-group">
-            <button class="seg" data-res="848x480" type="button">480p</button>
-            <button class="seg active" data-res="1280x720" type="button">720p</button>
-            <button class="seg" data-res="1920x1080" type="button">1080p</button>
+        <div class="setting-group">
+          <div class="field">
+            <span class="field-label">Resolution</span>
+            <div class="seg-group" role="group" aria-label="Resolution">
+              <button class="seg" data-res="848x480" type="button">480p</button>
+              <button class="seg active" data-res="1280x720" type="button">720p</button>
+              <button class="seg" data-res="1920x1080" type="button">1080p</button>
+            </div>
           </div>
-        </div>
 
-        <div class="field">
-          <span class="field-label">Frame Rate</span>
-          <div class="seg-group">
-            <button class="seg active" data-fps="30" type="button">30 FPS</button>
-            <button class="seg" data-fps="60" type="button">60 FPS</button>
+          <div class="field">
+            <span class="field-label">Frame Rate</span>
+            <div class="seg-group" role="group" aria-label="Frame Rate">
+              <button class="seg active" data-fps="30" type="button">30 FPS</button>
+              <button class="seg" data-fps="60" type="button">60 FPS</button>
+            </div>
           </div>
-        </div>
 
-        <div class="field">
-          <span class="field-label">Output Rotation (Discord / Meet)</span>
-          <div class="seg-group">
-            <button class="seg active" data-rot="auto" type="button">Auto</button>
-            <button class="seg" data-rot="0" type="button">0°</button>
-            <button class="seg" data-rot="90" type="button">90°</button>
-            <button class="seg" data-rot="180" type="button">180°</button>
-            <button class="seg" data-rot="270" type="button">270°</button>
+          <div class="field">
+            <span class="field-label">Output Rotation</span>
+            <div class="seg-group" role="group" aria-label="Output Rotation">
+              <button class="seg active" data-rot="auto" type="button">Auto</button>
+              <button class="seg" data-rot="0" type="button">0°</button>
+              <button class="seg" data-rot="90" type="button">90°</button>
+              <button class="seg" data-rot="180" type="button">180°</button>
+              <button class="seg" data-rot="270" type="button">270°</button>
+            </div>
           </div>
         </div>
       </section>
 
-      <section class="card">
+      <section class="section section-divider">
         <div class="section-head">
-          <h2>Manual IP</h2>
-          <span class="caption">Port 9886</span>
+          <h2>Direct IP</h2>
+          <span class="section-meta tabular">Port 9886</span>
         </div>
         <div class="manual-row">
-          <input id="manualIp" type="text" inputmode="url" placeholder="e.g. 192.168.1.50" />
+          <input id="manualIp" type="text" inputmode="url" placeholder="e.g. 192.168.1.50" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
           <button id="manualConnectBtn" class="btn btn-primary" type="button">Connect</button>
         </div>
       </section>
 
-      <p id="statusMsg" class="alert hidden"></p>
+      <p id="statusMsg" class="alert hidden" role="status"></p>
     </main>
   </div>
 
-  <!-- Password Modal (only shown when Desktop enables Require Password) -->
-  <div id="pwdModal" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <h2 id="pwdHostTitle">Enter Password</h2>
-      <p class="caption">This desktop requires a connection password.</p>
+  <!-- Password Modal -->
+  <div id="pwdModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pwdHostTitle">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h2 id="pwdHostTitle">Enter Password</h2>
+        <p class="modal-sub">This PC requires a connection password.</p>
+      </div>
       <input id="pwdInput" type="password" placeholder="Password" autocomplete="off" />
-      <p id="pwdError" class="pwd-error hidden"></p>
+      <p id="pwdError" class="pwd-error hidden" role="alert"></p>
       <div class="modal-actions">
         <button id="pwdCancelBtn" class="btn btn-ghost" type="button">Cancel</button>
         <button id="pwdSubmitBtn" class="btn btn-primary" type="button">Connect</button>
@@ -107,20 +111,20 @@
   <div id="liveView" class="live-shell hidden">
     <header id="hudTop" class="live-topbar">
       <div class="live-status">
-        <span class="dot-live"></span>
-        <div>
-          <div id="liveTitle" class="live-title">Streaming · Portrait</div>
-          <div id="liveSub" class="live-sub">720p · 30 FPS · Auto (90°)</div>
+        <span class="dot-live" aria-hidden="true"></span>
+        <div class="live-meta">
+          <div id="liveTitle" class="live-title">Live · Portrait</div>
+          <div id="liveSub" class="live-sub tabular">720p · 30 FPS · Auto (90°)</div>
         </div>
       </div>
       <button id="disconnectBtn" class="btn-stop" type="button">Stop</button>
     </header>
 
-    <div id="tapStage" class="tap-stage"></div>
+    <div id="tapStage" class="tap-stage" aria-label="Toggle camera controls"></div>
 
     <nav id="hudBottom" class="live-toolbar" aria-label="Camera controls">
       <button id="flipBtn" class="tool-btn" type="button">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
           <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" />
           <polyline points="16 2 13 5 16 8" />
@@ -130,7 +134,7 @@
       </button>
 
       <button id="rotCycleBtn" class="tool-btn" type="button">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
           <path d="M3 3v5h5" />
           <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
@@ -140,7 +144,7 @@
       </button>
 
       <button id="resCycleBtn" class="tool-btn" type="button">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="5" width="20" height="14" rx="2" />
           <path d="M7 10h2v4H7z" />
           <path d="M13 10h4v4h-4z" />
@@ -149,14 +153,14 @@
       </button>
 
       <button id="torchBtn" class="tool-btn" type="button">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
         </svg>
         <span>Flash</span>
       </button>
 
       <button id="hideHudBtn" class="tool-btn" type="button">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
           <circle cx="12" cy="12" r="3" />
         </svg>

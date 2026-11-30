@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "desklens-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "desklens-protocol",
  "get_if_addrs",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "desklens-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "desklens-core",
  "desklens-protocol",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "desklens-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "hmac",

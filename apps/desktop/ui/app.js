@@ -63,7 +63,7 @@ function applyStatus(s) {
         ? s.lan_ips.map((ip) => `${ip}:${s.port}`).join(", ")
         : `Port ${s.port}`;
     el("usbStatus").textContent = s.usb_device_ready
-      ? "Phone detected (port forwarded)"
+      ? "Phone detected (ready)"
       : "Plug in USB w/ Debugging";
   }
 
@@ -95,6 +95,10 @@ function applyStatus(s) {
   el("mirrorVal").textContent =
     s.mirror_override === true ? "On" : s.mirror_override === false ? "Off" : "Auto";
   el("torchVal").textContent = s.torch ? "On" : "Off";
+
+  el("mirrorBtn").classList.toggle("active", s.mirror_override === true);
+  el("torchBtn").classList.toggle("active", Boolean(s.torch));
+  el("torchBtn").classList.toggle("is-disabled", s.facing === "front");
 
   // Security & Tray toggles
   const toggle = el("requirePwdToggle");
@@ -199,6 +203,7 @@ el("flipBtn").addEventListener("click", async () => {
 });
 
 el("torchBtn").addEventListener("click", async () => {
+  if (currentStatus && currentStatus.facing === "front") return;
   const next = !(currentStatus && currentStatus.torch);
   await invoke("send_camera_control", {
     args: { torch: next },
@@ -231,6 +236,17 @@ el("requirePwdToggle").addEventListener("change", async (e) => {
 
 el("passwordInput").addEventListener("input", () => {
   dirtyPassword = true;
+});
+
+el("passwordInput").addEventListener("keydown", async (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    await saveSecurity(
+      el("requirePwdToggle").checked,
+      el("passwordInput").value,
+      el("trayToggle").checked
+    );
+  }
 });
 
 el("savePwdBtn").addEventListener("click", async () => {

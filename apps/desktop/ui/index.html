@@ -10,162 +10,204 @@
   <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <div class="logo-ring"><div class="logo-dot"></div></div>
-        <div>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-text">
           <h1>DeskLens</h1>
-          <p class="subtitle">Phone Webcam Host</p>
+          <span class="brand-sub">Webcam Host</span>
         </div>
       </div>
       <div class="vcam-cluster">
         <span id="vcamBadge" class="pill pill-muted">Checking Camera...</span>
         <button id="registerBtn" class="btn btn-sm btn-primary hidden" type="button">Register Driver</button>
-        <button id="hideTrayBtn" class="btn btn-sm" type="button">Hide to Tray</button>
+        <button id="hideTrayBtn" class="btn btn-sm btn-ghost" type="button" title="Minimize to system tray">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+            <polyline points="7 11 12 16 17 11" />
+            <line x1="12" y1="4" x2="12" y2="16" />
+          </svg>
+          <span>Tray</span>
+        </button>
       </div>
     </header>
 
-    <main class="grid">
-      <section class="card card-span-2">
-        <div class="card-head">
-          <h2>Connection &amp; Live Stream</h2>
+    <main class="workspace">
+      <section class="stream-section">
+        <div class="section-head">
+          <h2>Connection</h2>
           <span id="streamStatePill" class="pill pill-muted">Waiting for phone</span>
         </div>
 
         <div id="emptyState" class="empty-state">
-          <div class="empty-grid">
-            <div class="info-tile">
+          <div class="meta-strip">
+            <div class="strip-cell">
               <span class="label">PC Name</span>
-              <strong id="pcName">—</strong>
+              <strong id="pcName" class="strip-val">—</strong>
             </div>
-            <div class="info-tile">
-              <span class="label">Wi-Fi / LAN Address</span>
-              <strong id="lanIps">—</strong>
+            <div class="strip-cell">
+              <span class="label">Wi-Fi / LAN</span>
+              <strong id="lanIps" class="strip-val tabular selectable">—</strong>
             </div>
-            <div class="info-tile">
+            <div class="strip-cell">
               <span class="label">USB Cable (ADB)</span>
-              <strong id="usbStatus">Checking...</strong>
+              <strong id="usbStatus" class="strip-val">Checking...</strong>
             </div>
           </div>
           <p class="hint">
-            Open <strong>DeskLens</strong> on your phone and tap this PC to start streaming immediately into Discord, OBS, Zoom, or Windows Camera as <strong>DeskLens Camera</strong>.
+            Open <strong>DeskLens</strong> on your phone and tap this PC to stream into Discord, OBS, Zoom, or Windows Camera as <strong>DeskLens Camera</strong>.
           </p>
         </div>
 
         <div id="liveState" class="live-state hidden">
           <div class="device-row">
-            <div>
+            <div class="device-info">
               <div class="device-title">
                 <strong id="deviceName">Phone</strong>
                 <span id="transportBadge" class="pill pill-accent">Wi-Fi / LAN</span>
               </div>
               <p id="deviceModel" class="muted"></p>
             </div>
-            <button id="disconnectBtn" class="btn btn-danger" type="button">Disconnect</button>
+            <button id="disconnectBtn" class="btn btn-sm btn-danger" type="button">Disconnect</button>
           </div>
 
-          <div class="metrics">
-            <div class="metric">
+          <div class="metrics-strip">
+            <div class="strip-cell">
               <span class="label">Resolution</span>
-              <strong id="metricRes">—</strong>
+              <strong id="metricRes" class="strip-val tabular">—</strong>
             </div>
-            <div class="metric">
+            <div class="strip-cell">
               <span class="label">FPS</span>
-              <strong id="metricFps">0.0</strong>
+              <strong id="metricFps" class="strip-val tabular">0.0</strong>
             </div>
-            <div class="metric">
+            <div class="strip-cell">
               <span class="label">Bitrate</span>
-              <strong id="metricBitrate">0 kbps</strong>
+              <strong id="metricBitrate" class="strip-val tabular">0 kbps</strong>
             </div>
-            <div class="metric">
-              <span class="label">Decode Latency</span>
-              <strong id="metricDecode">0.0 ms</strong>
+            <div class="strip-cell">
+              <span class="label">Decode</span>
+              <strong id="metricDecode" class="strip-val tabular">0.0 ms</strong>
             </div>
-            <div class="metric">
+            <div class="strip-cell">
               <span class="label">Dropped</span>
-              <strong id="metricDropped">0</strong>
+              <strong id="metricDropped" class="strip-val tabular">0</strong>
             </div>
           </div>
         </div>
 
-        <p id="errorBanner" class="error-banner hidden"></p>
+        <p id="errorBanner" class="error-banner hidden" role="alert"></p>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Remote Camera Controls</h2>
-          <span id="remoteHint" class="muted">Connect phone to adjust</span>
-        </div>
+      <div class="workspace-split">
+        <section class="split-col">
+          <div class="section-head">
+            <h2>Camera Controls</h2>
+            <span id="remoteHint" class="section-meta">Connect phone to adjust</span>
+          </div>
 
-        <div id="controlsGroup" class="controls disabled">
-          <div class="control-block">
-            <span class="label">Resolution</span>
-            <div class="seg-row">
-              <button class="btn seg" data-res="848x480" type="button">480p</button>
-              <button class="btn seg" data-res="1280x720" type="button">720p</button>
-              <button class="btn seg" data-res="1920x1080" type="button">1080p</button>
+          <div id="controlsGroup" class="controls disabled">
+            <div class="control-block">
+              <span class="field-label">Resolution</span>
+              <div class="seg-row" role="group" aria-label="Resolution">
+                <button class="seg" data-res="848x480" type="button">480p</button>
+                <button class="seg" data-res="1280x720" type="button">720p</button>
+                <button class="seg" data-res="1920x1080" type="button">1080p</button>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <span class="field-label">Frame Rate</span>
+              <div class="seg-row" role="group" aria-label="Frame Rate">
+                <button class="seg" data-fps="30" type="button">30 FPS</button>
+                <button class="seg" data-fps="60" type="button">60 FPS</button>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <div class="field-head">
+                <span class="field-label">Rotation</span>
+                <span id="activeRotVal" class="section-meta tabular">0°</span>
+              </div>
+              <div class="seg-row" role="group" aria-label="Rotation">
+                <button class="seg active" data-rot="auto" type="button">Auto</button>
+                <button class="seg" data-rot="0" type="button">0°</button>
+                <button class="seg" data-rot="90" type="button">90°</button>
+                <button class="seg" data-rot="180" type="button">180°</button>
+                <button class="seg" data-rot="270" type="button">270°</button>
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button id="flipBtn" class="btn btn-action" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
+                  <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" />
+                  <polyline points="16 2 13 5 16 8" />
+                  <polyline points="8 16 11 19 8 22" />
+                </svg>
+                <span>Lens: <strong id="facingVal">Back</strong></span>
+              </button>
+
+              <button id="mirrorBtn" class="btn btn-action" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3v18" />
+                  <path d="M8 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3" />
+                  <path d="M16 7h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3" />
+                </svg>
+                <span>Mirror: <strong id="mirrorVal">Auto</strong></span>
+              </button>
+
+              <button id="torchBtn" class="btn btn-action" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                <span>Flash: <strong id="torchVal">Off</strong></span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="split-col split-col-right">
+          <div class="section-head">
+            <h2>Preferences</h2>
+            <span id="saveState" class="section-meta" role="status"></span>
+          </div>
+
+          <div class="pref-list">
+            <label class="toggle-row" for="trayToggle">
+              <div class="toggle-copy">
+                <span class="toggle-title">Minimize to system tray</span>
+                <span class="toggle-sub">Keep webcam active in hidden icons when closed.</span>
+              </div>
+              <span class="switch">
+                <input id="trayToggle" type="checkbox" checked />
+                <span class="switch-track" aria-hidden="true"></span>
+              </span>
+            </label>
+
+            <label class="toggle-row" for="requirePwdToggle">
+              <div class="toggle-copy">
+                <span class="toggle-title">Require connection password</span>
+                <span class="toggle-sub">Off by default for instant 1-tap connect on LAN.</span>
+              </div>
+              <span class="switch">
+                <input id="requirePwdToggle" type="checkbox" />
+                <span class="switch-track" aria-hidden="true"></span>
+              </span>
+            </label>
+          </div>
+
+          <div id="passwordWrap" class="pwd-wrap hidden">
+            <label class="field-label" for="passwordInput">Connection Password</label>
+            <div class="pwd-row">
+              <input id="passwordInput" type="password" placeholder="Enter password..." autocomplete="off" />
+              <button id="savePwdBtn" class="btn btn-primary" type="button">Save</button>
             </div>
           </div>
 
-          <div class="control-block">
-            <span class="label">Frame Rate</span>
-            <div class="seg-row">
-              <button class="btn seg" data-fps="30" type="button">30 FPS</button>
-              <button class="btn seg" data-fps="60" type="button">60 FPS</button>
-            </div>
+          <div class="vcam-footer">
+            <span id="decoderInfo" class="section-meta">Hardware H.264 decoder: probing...</span>
           </div>
-
-          <div class="control-block">
-            <span class="label">Rotation (<span id="activeRotVal">0°</span>)</span>
-            <div class="seg-row">
-              <button class="btn seg active" data-rot="auto" type="button">Auto</button>
-              <button class="btn seg" data-rot="0" type="button">0°</button>
-              <button class="btn seg" data-rot="90" type="button">90°</button>
-              <button class="btn seg" data-rot="180" type="button">180°</button>
-              <button class="btn seg" data-rot="270" type="button">270°</button>
-            </div>
-          </div>
-
-          <div class="control-actions">
-            <button id="flipBtn" class="btn btn-secondary" type="button">Flip Lens (<span id="facingVal">Back</span>)</button>
-            <button id="mirrorBtn" class="btn btn-secondary" type="button">Mirror: <span id="mirrorVal">Auto</span></button>
-            <button id="torchBtn" class="btn btn-secondary" type="button">Flashlight: <span id="torchVal">Off</span></button>
-          </div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>App &amp; Security</h2>
-          <span id="saveState" class="muted"></span>
-        </div>
-
-        <label class="toggle-row">
-          <div>
-            <strong>Minimize to system tray</strong>
-            <p class="muted">Keep webcam active in Windows hidden icons when minimized or closed.</p>
-          </div>
-          <input id="trayToggle" type="checkbox" checked />
-        </label>
-
-        <label class="toggle-row">
-          <div>
-            <strong>Require password to connect</strong>
-            <p class="muted">Off by default for instant 1-tap connect on your local network.</p>
-          </div>
-          <input id="requirePwdToggle" type="checkbox" />
-        </label>
-
-        <div id="passwordWrap" class="pwd-wrap hidden">
-          <label class="label" for="passwordInput">Connection Password</label>
-          <div class="pwd-row">
-            <input id="passwordInput" type="password" placeholder="Enter password..." autocomplete="off" />
-            <button id="savePwdBtn" class="btn btn-primary" type="button">Save</button>
-          </div>
-        </div>
-
-        <div class="vcam-footer muted">
-          <span id="decoderInfo">Hardware H.264 decoder: probing...</span>
-        </div>
-      </section>
+        </section>
+      </div>
     </main>
   </div>
 

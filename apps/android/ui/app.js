@@ -47,9 +47,20 @@ function escapeHtml(s) {
 function updateSummary() {
   const p = PRESETS.find((x) => x.w === selectedW && x.h === selectedH);
   const resLabel = p ? p.label : `${selectedW}x${selectedH}`;
+  const resKey = `${Math.max(selectedW, selectedH)}x${Math.min(selectedW, selectedH)}`;
   const rotObj = ROTATIONS.find((r) => r.id === rotationMode) || ROTATIONS[0];
   const isPortrait = activeStreamRotDeg === 90 || activeStreamRotDeg === 270;
   const orientWord = isPortrait ? "Portrait" : "Landscape";
+
+  document.querySelectorAll("[data-res]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.res === resKey);
+  });
+  document.querySelectorAll("[data-fps]").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.fps) === selectedFps);
+  });
+  document.querySelectorAll("[data-rot]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.rot === rotationMode);
+  });
 
   el("presetSummary").textContent = `${resLabel} · ${selectedFps} FPS · ${rotObj.label}`;
   el("liveTitle").textContent = `Live · ${orientWord}`;
@@ -58,6 +69,7 @@ function updateSummary() {
   el("resBtnLabel").textContent = resLabel;
   el("rotCycleBtn").classList.toggle("active", rotationMode !== "auto");
   el("torchBtn").classList.toggle("active", torchOn);
+  el("torchBtn").classList.toggle("is-disabled", facing === "front");
 }
 
 function setLiveMode(active) {
@@ -76,15 +88,16 @@ function setLiveMode(active) {
 
 async function scanHosts() {
   el("scanState").textContent = "Scanning…";
+  el("refreshBtn").classList.add("is-scanning");
   try {
     const hosts = await invoke("discover_hosts");
     const list = el("hostList");
     list.innerHTML = "";
     if (!hosts || hosts.length === 0) {
       list.innerHTML = `
-        <div class="empty-card">
+        <div class="empty-state">
           <p class="empty-title">No PC found yet</p>
-          <p class="caption">Keep DeskLens open on your PC (same Wi-Fi or USB cable).</p>
+          <p class="empty-sub">Open DeskLens on your PC (same Wi-Fi or USB cable).</p>
         </div>
       `;
     } else {
@@ -92,12 +105,19 @@ async function scanHosts() {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "host-item";
+        const tagClass = h.via_usb ? "host-tag tag-usb" : "host-tag";
+        const pwdText = h.require_password ? "<span>·</span><span>Password</span>" : "";
         btn.innerHTML = `
           <div class="host-meta">
             <span class="host-name">${escapeHtml(h.host_name)}</span>
-            <span class="caption">${escapeHtml(h.ip)}:${h.port}${h.require_password ? " · Password" : ""}</span>
+            <span class="host-sub tabular">${escapeHtml(h.ip)}:${h.port}${pwdText}</span>
           </div>
-          <span class="host-tag">${h.via_usb ? "USB" : "Wi-Fi"}</span>
+          <div class="host-right">
+            <span class="${tagClass}">${h.via_usb ? "USB" : "Wi-Fi"}</span>
+            <svg class="host-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </div>
         `;
         btn.addEventListener("click", () => startConnect(h.ip, h.port));
         list.appendChild(btn);
@@ -106,6 +126,8 @@ async function scanHosts() {
     el("scanState").textContent = hosts && hosts.length > 0 ? "Tap to connect" : "Idle";
   } catch (err) {
     el("scanState").textContent = "Tap refresh";
+  } finally {
+    el("refreshBtn").classList.remove("is-scanning");
   }
 }
 
@@ -118,6 +140,37 @@ function startConnect(ip, port = 9886) {
   }
   b.setRotationMode(rotationMode);
   b.connect(ip, port, selectedW, selectedH, selectedFps, facing);
+}
+
+function cancelPasswordModal() {
+  el("pwdModal").classList.add("hidden");
+  pendingChallenge = null;
+  if (bridge()) bridge().disconnect();
+}
+
+function submitManualIp() {
+  const raw = el("manualIp").value.trim();
+  if (!raw) {
+    showMsg("Enter PC IP address first.");
+    return;
+  }
+  const [ip, portStr] = raw.split(":");
+  startConnect(ip, portStr ? Number(portStr) : 9886);
+}
+
+async function submitPassword() {
+  if (!pendingChallenge || !bridge()) return;
+  const pwd = el("pwdInput").value;
+  try {
+    const proofHex = await invoke("compute_auth_proof", {
+      password: pwd,
+      nonceHex: pendingChallenge.nonce_hex,
+    });
+    bridge().submitPasswordProof(proofHex);
+  } catch (err) {
+    el("pwdError").textContent = String(err);
+    el("pwdError").classList.remove("hidden");
+  }
 }
 
 window.__onDeskLensEvent = async (ev) => {
@@ -150,9 +203,6 @@ window.__onDeskLensEvent = async (ev) => {
   } else if (ev.type === "rotation_state") {
     if (ev.mode) rotationMode = ev.mode;
     if (typeof ev.stream_rot_deg === "number") activeStreamRotDeg = ev.stream_rot_deg;
-    document.querySelectorAll("[data-rot]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.rot === rotationMode);
-    });
     updateSummary();
   } else if (ev.type === "remote_control") {
     if (ev.width && ev.height) {
@@ -168,8 +218,6 @@ window.__onDeskLensEvent = async (ev) => {
 
 document.querySelectorAll("[data-res]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("[data-res]").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
     const [w, h] = btn.dataset.res.split("x").map(Number);
     selectedW = w;
     selectedH = h;
@@ -179,8 +227,6 @@ document.querySelectorAll("[data-res]").forEach((btn) => {
 
 document.querySelectorAll("[data-fps]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("[data-fps]").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
     selectedFps = Number(btn.dataset.fps);
     updateSummary();
   });
@@ -188,8 +234,6 @@ document.querySelectorAll("[data-fps]").forEach((btn) => {
 
 document.querySelectorAll("[data-rot]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("[data-rot]").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
     rotationMode = btn.dataset.rot;
     if (bridge()) bridge().setRotationMode(rotationMode);
     updateSummary();
@@ -197,35 +241,30 @@ document.querySelectorAll("[data-rot]").forEach((btn) => {
 });
 
 el("refreshBtn").addEventListener("click", scanHosts);
-
-el("manualConnectBtn").addEventListener("click", () => {
-  const raw = el("manualIp").value.trim();
-  if (!raw) {
-    showMsg("Enter PC IP address first.");
-    return;
+el("manualConnectBtn").addEventListener("click", submitManualIp);
+el("manualIp").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    submitManualIp();
   }
-  const [ip, portStr] = raw.split(":");
-  startConnect(ip, portStr ? Number(portStr) : 9886);
 });
 
-el("pwdCancelBtn").addEventListener("click", () => {
-  el("pwdModal").classList.add("hidden");
-  pendingChallenge = null;
-  if (bridge()) bridge().disconnect();
+el("pwdCancelBtn").addEventListener("click", cancelPasswordModal);
+el("pwdSubmitBtn").addEventListener("click", submitPassword);
+el("pwdInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    submitPassword();
+  }
 });
-
-el("pwdSubmitBtn").addEventListener("click", async () => {
-  if (!pendingChallenge || !bridge()) return;
-  const pwd = el("pwdInput").value;
-  try {
-    const proofHex = await invoke("compute_auth_proof", {
-      password: pwd,
-      nonceHex: pendingChallenge.nonce_hex,
-    });
-    bridge().submitPasswordProof(proofHex);
-  } catch (err) {
-    el("pwdError").textContent = String(err);
-    el("pwdError").classList.remove("hidden");
+el("pwdModal").addEventListener("click", (e) => {
+  if (e.target === el("pwdModal")) {
+    cancelPasswordModal();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !el("pwdModal").classList.contains("hidden")) {
+    cancelPasswordModal();
   }
 });
 
@@ -244,9 +283,6 @@ el("rotCycleBtn").addEventListener("click", () => {
   const idx = ROTATIONS.findIndex((r) => r.id === rotationMode);
   const next = ROTATIONS[(idx + 1) % ROTATIONS.length];
   rotationMode = next.id;
-  document.querySelectorAll("[data-rot]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.rot === rotationMode);
-  });
   if (bridge()) bridge().setRotationMode(rotationMode);
   updateSummary();
 });
