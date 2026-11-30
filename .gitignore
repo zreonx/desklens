@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Rust / Cargo build outputs (root workspace and excluded android crate)
+target/
+
+# Release / distribution binaries
+/dist/
+
+# Native CMake build outputs
+native/windows/virtual-camera/build/
+
+# Tauri auto-generated capability schemas
+**/gen/schemas/
+
+# Kotlin / Gradle caches not covered by nested Android .gitignore
+.kotlin/
+.gradle/
+
+# Build / debug artifacts
+*.pdb
+
+# Secrets and local environment files
+.env
+.env.local
+.env.*.local
+*.keystore
+*.jks
+
+# OS files
+.DS_Store
+Thumbs.db
