@@ -126,6 +126,37 @@ async fn set_video_transform(
         .await)
 }
 
+#[derive(Debug, Deserialize)]
+struct MicControlArgs {
+    enabled: bool,
+}
+
+#[tauri::command]
+async fn set_mic_control(
+    args: MicControlArgs,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.host.send_mic_control(args.enabled).await
+}
+
+#[derive(Debug, Deserialize)]
+struct MicSettingsArgs {
+    device_id: String,
+    muted: bool,
+    gain: f32,
+}
+
+#[tauri::command]
+async fn set_mic_settings(
+    args: MicSettingsArgs,
+    state: State<'_, AppState>,
+) -> Result<HostStatus, String> {
+    state
+        .host
+        .update_mic_settings(args.device_id, args.muted, args.gain)
+        .await
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -146,9 +177,18 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
+                    let visible = app_handle
+                        .get_webview_window("main")
+                        .and_then(|w| w.is_visible().ok())
+                        .unwrap_or(false);
+                    if !visible {
+                        sleep(Duration::from_millis(1000)).await;
+                        continue;
+                    }
                     let snapshot = emit_host.status().await;
+                    let delay_ms = if snapshot.connected { 500 } else { 1500 };
                     let _ = app_handle.emit("desklens://status", &snapshot);
-                    sleep(Duration::from_millis(500)).await;
+                    sleep(Duration::from_millis(delay_ms)).await;
                 }
             });
 
@@ -220,6 +260,8 @@ pub fn run() {
             hide_to_tray,
             quit_app,
             set_video_transform,
+            set_mic_control,
+            set_mic_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DeskLens desktop");

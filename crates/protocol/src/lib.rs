@@ -60,6 +60,7 @@ pub enum Channel {
     Control = 0,
     CameraVideo = 1,
     Heartbeat = 2,
+    MicrophoneAudio = 3,
 }
 
 impl Channel {
@@ -68,6 +69,7 @@ impl Channel {
             0 => Ok(Self::Control),
             1 => Ok(Self::CameraVideo),
             2 => Ok(Self::Heartbeat),
+            3 => Ok(Self::MicrophoneAudio),
             other => Err(ProtocolError::UnknownChannel(other)),
         }
     }
@@ -193,16 +195,60 @@ impl VideoPacket {
         out
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+    pub fn decode_header(bytes: &[u8]) -> Result<(u16, u16), ProtocolError> {
         if bytes.len() < 4 {
             return Err(ProtocolError::BufferTooShort);
         }
         let width = u16::from_be_bytes([bytes[0], bytes[1]]);
         let height = u16::from_be_bytes([bytes[2], bytes[3]]);
+        Ok((width, height))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let (width, height) = Self::decode_header(bytes)?;
         Ok(Self {
             width,
             height,
             nal_bytes: bytes[4..].to_vec(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPacket {
+    pub sample_rate: u16,
+    pub channels: u8,
+    pub flags: u8,
+    pub pcm_bytes: Vec<u8>,
+}
+
+impl AudioPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + self.pcm_bytes.len());
+        out.extend_from_slice(&self.sample_rate.to_be_bytes());
+        out.push(self.channels);
+        out.push(self.flags);
+        out.extend_from_slice(&self.pcm_bytes);
+        out
+    }
+
+    pub fn decode_header(bytes: &[u8]) -> Result<(u16, u8, u8), ProtocolError> {
+        if bytes.len() < 4 {
+            return Err(ProtocolError::BufferTooShort);
+        }
+        let sample_rate = u16::from_be_bytes([bytes[0], bytes[1]]);
+        let channels = bytes[2];
+        let flags = bytes[3];
+        Ok((sample_rate, channels, flags))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let (sample_rate, channels, flags) = Self::decode_header(bytes)?;
+        Ok(Self {
+            sample_rate,
+            channels,
+            flags,
+            pcm_bytes: bytes[4..].to_vec(),
         })
     }
 }
@@ -250,6 +296,14 @@ pub enum ControlMessage {
         facing: Option<CameraFacing>,
         torch: Option<bool>,
         request_keyframe: bool,
+    },
+    MicStart {
+        sample_rate: u32,
+        channels: u8,
+    },
+    MicStop,
+    MicControl {
+        enabled: bool,
     },
     Ping {
         sent_at_ms: u64,
@@ -346,5 +400,36 @@ mod tests {
             assert_eq!(decode_rotation_deg(flags), rot);
             assert_eq!(decode_mirror_x(flags), mirror);
         }
+    }
+
+    #[test]
+    fn audio_packet_and_header_roundtrip() {
+        let pkt = AudioPacket {
+            sample_rate: 48000,
+            channels: 1,
+            flags: 0,
+            pcm_bytes: vec![1, 2, 3, 4, 5, 6],
+        };
+        let bytes = pkt.encode();
+        assert_eq!(AudioPacket::decode_header(&bytes).unwrap(), (48000, 1, 0));
+        assert_eq!(AudioPacket::decode(&bytes).unwrap(), pkt);
+    }
+
+    #[test]
+    fn video_packet_decode_header_matches() {
+        let pkt = VideoPacket {
+            width: 640,
+            height: 480,
+            nal_bytes: vec![0, 0, 0, 1, 0x65],
+        };
+        let bytes = pkt.encode();
+        assert_eq!(VideoPacket::decode_header(&bytes).unwrap(), (640, 480));
+    }
+
+    #[test]
+    fn mic_control_roundtrip() {
+        let msg = ControlMessage::MicControl { enabled: true };
+        let env = FrameEnvelope::control(7, &msg).unwrap();
+        assert_eq!(env.decode_control().unwrap(), msg);
     }
 }

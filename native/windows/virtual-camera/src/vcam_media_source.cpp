@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <vector>
 
 // In-process COM Custom Media Source + IMFActivate for Windows 11 FrameServer (MFCreateVirtualCamera).
 // Reads NV12 video frames published to %ProgramData%\DeskLens\vcam_frame.bin by desklens_vcam.dll.
@@ -49,65 +50,6 @@ HRESULT CreateVideoMediaType(UINT32 width, UINT32 height, UINT32 fps, IMFMediaTy
     mt->SetUINT32(MF_MT_SAMPLE_SIZE, (width * height * 3) / 2);
     *outMt = mt;
     return S_OK;
-}
-
-void FitNv12AspectPreserving(
-    const uint8_t* src,
-    uint32_t srcW,
-    uint32_t srcH,
-    uint32_t srcStride,
-    uint8_t* dst,
-    uint32_t dstW,
-    uint32_t dstH
-) {
-    // Fill dark frame background (limited-range black Y=16, UV=128)
-    std::memset(dst, 16, static_cast<size_t>(dstW) * dstH);
-    std::memset(dst + static_cast<size_t>(dstW) * dstH, 128, (static_cast<size_t>(dstW) * dstH) / 2);
-
-    if (srcW == 0 || srcH == 0 || dstW == 0 || dstH == 0) return;
-
-    uint32_t fitW = dstW;
-    uint32_t fitH = (dstW * srcH) / srcW;
-    if (fitH > dstH) {
-        fitH = dstH;
-        fitW = (dstH * srcW) / srcH;
-    }
-    fitW &= ~1u;
-    fitH &= ~1u;
-    if (fitW < 2 || fitH < 2) return;
-
-    const uint32_t offX = ((dstW - fitW) / 2) & ~1u;
-    const uint32_t offY = ((dstH - fitH) / 2) & ~1u;
-
-    const uint8_t* srcY = src;
-    const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
-    uint8_t* dstY = dst;
-    uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
-
-    for (uint32_t y = 0; y < fitH; ++y) {
-        const uint32_t sy = (y * srcH) / fitH;
-        const uint8_t* sRow = srcY + static_cast<size_t>(sy) * srcStride;
-        uint8_t* dRow = dstY + static_cast<size_t>(offY + y) * dstW + offX;
-        for (uint32_t x = 0; x < fitW; ++x) {
-            dRow[x] = sRow[(x * srcW) / fitW];
-        }
-    }
-
-    const uint32_t srcCh = srcH / 2;
-    const uint32_t fitCh = fitH / 2;
-    const uint32_t srcCw = srcW / 2;
-    const uint32_t fitCw = fitW / 2;
-    const uint32_t offCy = offY / 2;
-    for (uint32_t y = 0; y < fitCh; ++y) {
-        const uint32_t sy = (y * srcCh) / fitCh;
-        const uint8_t* sRow = srcUV + static_cast<size_t>(sy) * srcStride;
-        uint8_t* dRow = dstUV + static_cast<size_t>(offCy + y) * dstW + offX;
-        for (uint32_t x = 0; x < fitCw; ++x) {
-            const uint32_t sx = (x * srcCw) / fitCw;
-            dRow[x * 2] = sRow[sx * 2];
-            dRow[x * 2 + 1] = sRow[sx * 2 + 1];
-        }
-    }
 }
 
 } // namespace
@@ -188,24 +130,22 @@ private:
 
 class DeskLensCamStream final : public IMFMediaStream2, public IKsControl {
 public:
-    DeskLensCamStream(DeskLensCamSource* parent, IMFStreamDescriptor* sd)
-        : m_parent(parent), m_sd(sd) {
-        m_parent->AddRef();
-        m_sd->AddRef();
-        ::InitializeCriticalSection(&m_cs);
-        ::timeBeginPeriod(1);
-        ::MFCreateEventQueue(&m_eventQueue);
-        ::QueryPerformanceFrequency(&m_qpcFreq);
-        TryOpenShm();
-    }
-
     ~DeskLensCamStream() {
         CloseShm();
         if (m_eventQueue) m_eventQueue->Release();
         if (m_sd) m_sd->Release();
         if (m_parent) m_parent->Release();
-        ::timeEndPeriod(1);
         ::DeleteCriticalSection(&m_cs);
+    }
+
+    DeskLensCamStream(DeskLensCamSource* parent, IMFStreamDescriptor* sd)
+        : m_parent(parent), m_sd(sd) {
+        m_parent->AddRef();
+        m_sd->AddRef();
+        ::InitializeCriticalSection(&m_cs);
+        ::MFCreateEventQueue(&m_eventQueue);
+        ::QueryPerformanceFrequency(&m_qpcFreq);
+        TryOpenShm();
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
@@ -288,7 +228,7 @@ public:
                         if (srcW == outW && srcH == outH && srcStride == outW) {
                             std::memcpy(dst, src, sz);
                         } else {
-                            FitNv12AspectPreserving(src, srcW, srcH, srcStride, dst, outW, outH);
+                            FitNv12Cached(src, srcW, srcH, srcStride, dst, outW, outH);
                         }
                     } else {
                         FillStandbyNv12(dst, outW, outH);
@@ -419,8 +359,102 @@ private:
         }
     }
 
+    void FitNv12Cached(
+        const uint8_t* src,
+        uint32_t srcW,
+        uint32_t srcH,
+        uint32_t srcStride,
+        uint8_t* dst,
+        uint32_t dstW,
+        uint32_t dstH
+    ) {
+        if (srcW == 0 || srcH == 0 || dstW == 0 || dstH == 0) {
+            FillStandbyNv12(dst, dstW, dstH);
+            return;
+        }
+        if (srcW != m_cachedSrcW || srcH != m_cachedSrcH || dstW != m_cachedDstW || dstH != m_cachedDstH) {
+            m_cachedSrcW = srcW;
+            m_cachedSrcH = srcH;
+            m_cachedDstW = dstW;
+            m_cachedDstH = dstH;
+
+            uint32_t fitW = dstW;
+            uint32_t fitH = (dstW * srcH) / srcW;
+            if (fitH > dstH) {
+                fitH = dstH;
+                fitW = (dstH * srcW) / srcH;
+            }
+            fitW &= ~1u;
+            fitH &= ~1u;
+            m_cachedFitW = fitW;
+            m_cachedFitH = fitH;
+            m_cachedOffX = (fitW <= dstW) ? (((dstW - fitW) / 2) & ~1u) : 0;
+            m_cachedOffY = (fitH <= dstH) ? (((dstH - fitH) / 2) & ~1u) : 0;
+
+            m_xMapY.resize(fitW);
+            for (uint32_t x = 0; x < fitW; ++x) {
+                m_xMapY[x] = (x * srcW) / fitW;
+            }
+            const uint32_t fitCw = fitW / 2;
+            const uint32_t srcCw = srcW / 2;
+            m_xMapUV.resize(fitCw);
+            for (uint32_t x = 0; x < fitCw; ++x) {
+                m_xMapUV[x] = ((x * srcCw) / fitCw) * 2;
+            }
+        }
+
+        const uint32_t fitW = m_cachedFitW;
+        const uint32_t fitH = m_cachedFitH;
+        const uint32_t offX = m_cachedOffX;
+        const uint32_t offY = m_cachedOffY;
+
+        if (fitW < 2 || fitH < 2) {
+            std::memset(dst, 16, static_cast<size_t>(dstW) * dstH);
+            std::memset(dst + static_cast<size_t>(dstW) * dstH, 128, (static_cast<size_t>(dstW) * dstH) / 2);
+            return;
+        }
+
+        // Only fill letterbox bars when there is actual padding
+        if (offX != 0 || offY != 0) {
+            std::memset(dst, 16, static_cast<size_t>(dstW) * dstH);
+            std::memset(dst + static_cast<size_t>(dstW) * dstH, 128, (static_cast<size_t>(dstW) * dstH) / 2);
+        }
+
+        const uint8_t* srcY = src;
+        const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
+        uint8_t* dstY = dst;
+        uint8_t* dstUV = dst + static_cast<size_t>(dstW) * dstH;
+        const uint32_t* xMapY = m_xMapY.data();
+
+        for (uint32_t y = 0; y < fitH; ++y) {
+            const uint32_t sy = (y * srcH) / fitH;
+            const uint8_t* sRow = srcY + static_cast<size_t>(sy) * srcStride;
+            uint8_t* dRow = dstY + static_cast<size_t>(offY + y) * dstW + offX;
+            for (uint32_t x = 0; x < fitW; ++x) {
+                dRow[x] = sRow[xMapY[x]];
+            }
+        }
+
+        const uint32_t srcCh = srcH / 2;
+        const uint32_t fitCh = fitH / 2;
+        const uint32_t fitCw = fitW / 2;
+        const uint32_t offCy = offY / 2;
+        const uint32_t* xMapUV = m_xMapUV.data();
+        for (uint32_t y = 0; y < fitCh; ++y) {
+            const uint32_t sy = (y * srcCh) / fitCh;
+            const uint8_t* sRow = srcUV + static_cast<size_t>(sy) * srcStride;
+            uint8_t* dRow = dstUV + static_cast<size_t>(offCy + y) * dstW + offX;
+            for (uint32_t x = 0; x < fitCw; ++x) {
+                const uint32_t sOff = xMapUV[x];
+                dRow[x * 2] = sRow[sOff];
+                dRow[x * 2 + 1] = sRow[sOff + 1];
+            }
+        }
+    }
+
     void PaceFrame() {
-        if (m_shmPtr && m_shmPtr->active && m_shmPtr->frame_seq != 0 && m_shmPtr->frame_seq != m_lastDeliveredSeq) {
+        const bool active = (m_shmPtr && m_shmPtr->active);
+        if (active && m_shmPtr->frame_seq != 0 && m_shmPtr->frame_seq != m_lastDeliveredSeq) {
             if (m_qpcFreq.QuadPart != 0) ::QueryPerformanceCounter(&m_lastSampleQpc);
             return;
         }
@@ -430,14 +464,24 @@ private:
         if (m_lastSampleQpc.QuadPart != 0) {
             double targetMs = 1000.0 / static_cast<double>(m_outFps ? m_outFps : 30);
             if (targetMs > 33.4) targetMs = 33.4;
-            for (;;) {
+            if (!active) {
                 double elapsedMs = static_cast<double>(now.QuadPart - m_lastSampleQpc.QuadPart) * 1000.0 / static_cast<double>(m_qpcFreq.QuadPart);
-                if (elapsedMs >= targetMs) break;
-                if (m_shmPtr && m_shmPtr->active && m_shmPtr->frame_seq != 0 && m_shmPtr->frame_seq != m_lastDeliveredSeq) {
-                    break;
+                double remainMs = targetMs - elapsedMs;
+                if (remainMs >= 2.0) {
+                    ::Sleep(static_cast<DWORD>(remainMs));
+                    ::QueryPerformanceCounter(&now);
                 }
-                ::Sleep(1);
-                ::QueryPerformanceCounter(&now);
+            } else {
+                for (;;) {
+                    double elapsedMs = static_cast<double>(now.QuadPart - m_lastSampleQpc.QuadPart) * 1000.0 / static_cast<double>(m_qpcFreq.QuadPart);
+                    double remainMs = targetMs - elapsedMs;
+                    if (remainMs <= 0.5) break;
+                    if (m_shmPtr && m_shmPtr->active && m_shmPtr->frame_seq != 0 && m_shmPtr->frame_seq != m_lastDeliveredSeq) {
+                        break;
+                    }
+                    ::Sleep(remainMs > 4.0 ? 4 : 1);
+                    ::QueryPerformanceCounter(&now);
+                }
             }
         }
         m_lastSampleQpc = now;
@@ -464,6 +508,16 @@ private:
     LARGE_INTEGER m_qpcFreq{};
     LARGE_INTEGER m_lastSampleQpc{};
     bool m_shutdown{false};
+    uint32_t m_cachedSrcW{0};
+    uint32_t m_cachedSrcH{0};
+    uint32_t m_cachedDstW{0};
+    uint32_t m_cachedDstH{0};
+    uint32_t m_cachedFitW{0};
+    uint32_t m_cachedFitH{0};
+    uint32_t m_cachedOffX{0};
+    uint32_t m_cachedOffY{0};
+    std::vector<uint32_t> m_xMapY;
+    std::vector<uint32_t> m_xMapUV;
 };
 
 DeskLensCamSource::DeskLensCamSource() {
@@ -485,17 +539,19 @@ DeskLensCamSource::DeskLensCamSource() {
         m_streamAttrs->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1);
     }
 
-    IMFMediaType* types[7]{};
+    IMFMediaType* types[9]{};
     CreateVideoMediaType(1280, 720, 30, &types[0]);
     CreateVideoMediaType(848, 480, 30, &types[1]);
-    CreateVideoMediaType(1920, 1080, 30, &types[2]);
-    CreateVideoMediaType(1280, 720, 60, &types[3]);
-    CreateVideoMediaType(848, 480, 60, &types[4]);
-    CreateVideoMediaType(720, 1280, 30, &types[5]);
-    CreateVideoMediaType(480, 848, 30, &types[6]);
+    CreateVideoMediaType(640, 480, 30, &types[2]);
+    CreateVideoMediaType(1920, 1080, 30, &types[3]);
+    CreateVideoMediaType(1280, 720, 60, &types[4]);
+    CreateVideoMediaType(848, 480, 60, &types[5]);
+    CreateVideoMediaType(640, 480, 60, &types[6]);
+    CreateVideoMediaType(720, 1280, 30, &types[7]);
+    CreateVideoMediaType(480, 848, 30, &types[8]);
 
     DWORD typeCount = 0;
-    IMFMediaType* validTypes[7]{};
+    IMFMediaType* validTypes[9]{};
     for (IMFMediaType* t : types) {
         if (t) validTypes[typeCount++] = t;
     }

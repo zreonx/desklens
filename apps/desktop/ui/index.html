@@ -203,6 +203,33 @@
             </div>
           </div>
 
+          <div class="mic-block">
+            <div class="field-head">
+              <span class="field-label">Phone Microphone</span>
+              <span id="micStatusMeta" class="section-meta">Off</span>
+            </div>
+
+            <div class="mic-controls">
+              <button id="micToggleBtn" class="btn btn-sm btn-action" type="button" disabled>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+                <span id="micToggleLabel">Mic: Off</span>
+              </button>
+              <button id="micMuteBtn" class="btn btn-sm btn-action" type="button">Mute</button>
+              <div class="mic-meter" aria-label="Microphone level">
+                <div id="micLevelFill" class="mic-meter-fill"></div>
+              </div>
+            </div>
+
+            <select id="micDeviceSelect" class="select" aria-label="Microphone output device">
+              <option value="">Auto (Virtual Audio Cable)</option>
+            </select>
+            <p id="micHint" class="mic-hint">Routes phone audio to VB-Cable for Discord, OBS, and Zoom.</p>
+          </div>
+
           <div class="vcam-footer">
             <span id="decoderInfo" class="section-meta">Hardware H.264 decoder: probing...</span>
           </div>

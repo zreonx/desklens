@@ -10,6 +10,7 @@
 #include <strmif.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -153,15 +154,31 @@ struct DeskLensVcamSession {
     DWORD in_stream_id{0};
     DWORD out_stream_id{0};
     bool output_provides_samples{false};
-    uint32_t out_buf_size{DESKLENS_VCAM_MAX_NV12_BYTES};
+    uint32_t in_buf_size{0};
+    uint32_t out_buf_size{0};
     uint64_t frame_seq{0};
-    std::vector<uint8_t> packed_nv12;
-    std::vector<uint8_t> rotated_nv12;
+    ComPtr<IMFSample> reusable_in_sample;
+    ComPtr<IMFMediaBuffer> reusable_in_buf;
     ComPtr<IMFSample> reusable_out_sample;
     ComPtr<IMFMediaBuffer> reusable_out_buf;
 
+    bool EnsureInputSample(uint32_t minBytes) {
+        if (!reusable_in_sample || !reusable_in_buf || in_buf_size < minBytes) {
+            in_buf_size = (std::max)(minBytes, 65536u);
+            reusable_in_sample.Reset();
+            reusable_in_buf.Reset();
+            if (FAILED(::MFCreateSample(&reusable_in_sample)) ||
+                FAILED(::MFCreateMemoryBuffer(in_buf_size, &reusable_in_buf)) ||
+                !reusable_in_sample || !reusable_in_buf) {
+                return false;
+            }
+            reusable_in_sample->AddBuffer(reusable_in_buf.Get());
+        }
+        return true;
+    }
+
     void EnsureOutputSample(uint32_t minBytes) {
-        if (!reusable_out_sample || out_buf_size < minBytes) {
+        if (!reusable_out_sample || !reusable_out_buf || out_buf_size < minBytes) {
             out_buf_size = (std::max)(out_buf_size, minBytes);
             reusable_out_sample.Reset();
             reusable_out_buf.Reset();
@@ -182,7 +199,14 @@ struct DeskLensVcamSession {
         ComPtr<IMFMediaType> cur;
         if (SUCCEEDED(decoder->GetOutputCurrentType(out_stream_id, &cur)) && cur) {
             UINT32 w = 0, h = 0, s = 0;
-            if (SUCCEEDED(::MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
+            MFVideoArea area{};
+            UINT32 areaSize = 0;
+            if (SUCCEEDED(cur->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&area), sizeof(area), &areaSize)) &&
+                areaSize == sizeof(area) && area.Area.cx > 0 && area.Area.cy > 0) {
+                width = static_cast<uint32_t>(area.Area.cx);
+                height = static_cast<uint32_t>(area.Area.cy);
+                out_stride = width;
+            } else if (SUCCEEDED(::MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
                 width = w;
                 height = h;
                 out_stride = w;
@@ -311,7 +335,10 @@ struct DeskLensVcamSession {
         MFT_OUTPUT_STREAM_INFO osi{};
         if (SUCCEEDED(decoder->GetOutputStreamInfo(out_stream_id, &osi))) {
             output_provides_samples = (osi.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
-            if (osi.cbSize > 0) out_buf_size = (std::max)(out_buf_size, static_cast<uint32_t>(osi.cbSize));
+            uint32_t frameBytes = (out_stride * height * 3) / 2;
+            out_buf_size = (std::max)(frameBytes, static_cast<uint32_t>(osi.cbSize));
+        } else {
+            out_buf_size = (out_stride * height * 3) / 2;
         }
         decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -426,6 +453,22 @@ DESKLENS_VCAM_API int32_t desklens_vcam_last_hr(DeskLensVcamSession* session) {
     return session ? static_cast<int32_t>(session->last_hr) : E_POINTER;
 }
 
+static inline void PublishShmHeader(
+    DeskLensVcamSession* session,
+    uint32_t width,
+    uint32_t height,
+    uint32_t nv12_size,
+    uint64_t timestamp_us) {
+    session->shm_ptr->width = width;
+    session->shm_ptr->height = height;
+    session->shm_ptr->stride = width;
+    session->shm_ptr->nv12_size = nv12_size;
+    session->shm_ptr->timestamp_us = timestamp_us;
+    session->shm_ptr->active = 1;
+    std::atomic_thread_fence(std::memory_order_release);
+    session->shm_ptr->frame_seq = ++session->frame_seq;
+}
+
 DESKLENS_VCAM_API int32_t desklens_vcam_push_nv12(
     DeskLensVcamSession* session,
     const uint8_t* nv12_data,
@@ -438,13 +481,7 @@ DESKLENS_VCAM_API int32_t desklens_vcam_push_nv12(
 
     uint8_t* dst = reinterpret_cast<uint8_t*>(session->shm_ptr) + sizeof(DeskLensVcamShmHeader);
     std::memcpy(dst, nv12_data, nv12_size);
-    session->shm_ptr->width = width;
-    session->shm_ptr->height = height;
-    session->shm_ptr->stride = width;
-    session->shm_ptr->nv12_size = nv12_size;
-    session->shm_ptr->timestamp_us = timestamp_us;
-    session->shm_ptr->active = 1;
-    session->shm_ptr->frame_seq = ++session->frame_seq;
+    PublishShmHeader(session, width, height, nv12_size, timestamp_us);
     return 1;
 }
 
@@ -454,83 +491,142 @@ DESKLENS_VCAM_API void desklens_vcam_set_standby(DeskLensVcamSession* session) {
     }
 }
 
-static void TransformNv12(
+static void TransformNv12Direct(
     const uint8_t* src,
     uint32_t srcW,
     uint32_t srcH,
     uint32_t srcStride,
     uint32_t rotDeg,
     bool mirrorX,
-    std::vector<uint8_t>& outBuf,
+    uint8_t* dst,
     uint32_t& outW,
     uint32_t& outH
 ) {
     rotDeg = rotDeg % 360;
     outW = (rotDeg == 90 || rotDeg == 270) ? srcH : srcW;
     outH = (rotDeg == 90 || rotDeg == 270) ? srcW : srcH;
-    const uint32_t expected = (outW * outH * 3) / 2;
-    outBuf.resize(expected);
 
     const uint8_t* srcY = src;
     const uint8_t* srcUV = src + static_cast<size_t>(srcStride) * srcH;
-    uint8_t* dstY = outBuf.data();
+    uint8_t* dstY = dst;
     uint8_t* dstUV = dstY + static_cast<size_t>(outW) * outH;
-
-    for (uint32_t dy = 0; dy < outH; ++dy) {
-        uint8_t* dRow = dstY + static_cast<size_t>(dy) * outW;
-        for (uint32_t dx = 0; dx < outW; ++dx) {
-            const uint32_t effDx = mirrorX ? (outW - 1 - dx) : dx;
-            uint32_t sx = effDx;
-            uint32_t sy = dy;
-            switch (rotDeg) {
-                case 90:
-                    sx = dy;
-                    sy = srcH - 1 - effDx;
-                    break;
-                case 180:
-                    sx = srcW - 1 - effDx;
-                    sy = srcH - 1 - dy;
-                    break;
-                case 270:
-                    sx = srcW - 1 - dy;
-                    sy = effDx;
-                    break;
-                default:
-                    break;
-            }
-            dRow[dx] = srcY[static_cast<size_t>(sy) * srcStride + sx];
-        }
-    }
-
     const uint32_t sCw = srcW / 2;
     const uint32_t sCh = srcH / 2;
-    const uint32_t dCw = outW / 2;
-    const uint32_t dCh = outH / 2;
-    for (uint32_t dy = 0; dy < dCh; ++dy) {
-        uint8_t* dRow = dstUV + static_cast<size_t>(dy) * outW;
-        for (uint32_t dx = 0; dx < dCw; ++dx) {
-            const uint32_t effDx = mirrorX ? (dCw - 1 - dx) : dx;
-            uint32_t sx = effDx;
-            uint32_t sy = dy;
-            switch (rotDeg) {
-                case 90:
-                    sx = dy;
-                    sy = sCh - 1 - effDx;
-                    break;
-                case 180:
-                    sx = sCw - 1 - effDx;
-                    sy = sCh - 1 - dy;
-                    break;
-                case 270:
-                    sx = sCw - 1 - dy;
-                    sy = effDx;
-                    break;
-                default:
-                    break;
+
+    if (rotDeg == 0) {
+        // Mirror X only (rotDeg == 0 && !mirrorX is handled by memcpy)
+        for (uint32_t dy = 0; dy < srcH; ++dy) {
+            const uint8_t* sRow = srcY + static_cast<size_t>(dy) * srcStride;
+            uint8_t* dRow = dstY + static_cast<size_t>(dy) * outW;
+            for (uint32_t dx = 0; dx < outW; ++dx) {
+                dRow[dx] = sRow[srcW - 1 - dx];
             }
-            const size_t sIdx = static_cast<size_t>(sy) * srcStride + sx * 2;
-            dRow[dx * 2] = srcUV[sIdx];
-            dRow[dx * 2 + 1] = srcUV[sIdx + 1];
+        }
+        for (uint32_t dy = 0; dy < sCh; ++dy) {
+            const uint8_t* sRow = srcUV + static_cast<size_t>(dy) * srcStride;
+            uint8_t* dRow = dstUV + static_cast<size_t>(dy) * outW;
+            for (uint32_t dx = 0; dx < sCw; ++dx) {
+                const size_t sIdx = static_cast<size_t>(sCw - 1 - dx) * 2;
+                dRow[dx * 2] = sRow[sIdx];
+                dRow[dx * 2 + 1] = sRow[sIdx + 1];
+            }
+        }
+        return;
+    }
+
+    if (rotDeg == 180) {
+        for (uint32_t dy = 0; dy < outH; ++dy) {
+            const uint8_t* sRow = srcY + static_cast<size_t>(srcH - 1 - dy) * srcStride;
+            uint8_t* dRow = dstY + static_cast<size_t>(dy) * outW;
+            if (mirrorX) {
+                std::memcpy(dRow, sRow, outW);
+            } else {
+                for (uint32_t dx = 0; dx < outW; ++dx) {
+                    dRow[dx] = sRow[srcW - 1 - dx];
+                }
+            }
+        }
+        for (uint32_t dy = 0; dy < sCh; ++dy) {
+            const uint8_t* sRow = srcUV + static_cast<size_t>(sCh - 1 - dy) * srcStride;
+            uint8_t* dRow = dstUV + static_cast<size_t>(dy) * outW;
+            if (mirrorX) {
+                std::memcpy(dRow, sRow, outW);
+            } else {
+                for (uint32_t dx = 0; dx < sCw; ++dx) {
+                    const size_t sIdx = static_cast<size_t>(sCw - 1 - dx) * 2;
+                    dRow[dx * 2] = sRow[sIdx];
+                    dRow[dx * 2 + 1] = sRow[sIdx + 1];
+                }
+            }
+        }
+        return;
+    }
+
+    // 16x16 cache-tiled transpose for 90 and 270 deg
+    constexpr uint32_t TILE = 16;
+    if (rotDeg == 90) {
+        for (uint32_t ty = 0; ty < outH; ty += TILE) {
+            const uint32_t yEnd = (std::min)(ty + TILE, outH);
+            for (uint32_t tx = 0; tx < outW; tx += TILE) {
+                const uint32_t xEnd = (std::min)(tx + TILE, outW);
+                for (uint32_t dy = ty; dy < yEnd; ++dy) {
+                    uint8_t* dRow = dstY + static_cast<size_t>(dy) * outW;
+                    for (uint32_t dx = tx; dx < xEnd; ++dx) {
+                        const uint32_t effDx = mirrorX ? (outW - 1 - dx) : dx;
+                        dRow[dx] = srcY[static_cast<size_t>(srcH - 1 - effDx) * srcStride + dy];
+                    }
+                }
+            }
+        }
+        const uint32_t dCh = outH / 2;
+        const uint32_t dCw = outW / 2;
+        for (uint32_t ty = 0; ty < dCh; ty += TILE) {
+            const uint32_t yEnd = (std::min)(ty + TILE, dCh);
+            for (uint32_t tx = 0; tx < dCw; tx += TILE) {
+                const uint32_t xEnd = (std::min)(tx + TILE, dCw);
+                for (uint32_t dy = ty; dy < yEnd; ++dy) {
+                    uint8_t* dRow = dstUV + static_cast<size_t>(dy) * outW;
+                    for (uint32_t dx = tx; dx < xEnd; ++dx) {
+                        const uint32_t effDx = mirrorX ? (dCw - 1 - dx) : dx;
+                        const size_t sIdx = static_cast<size_t>(sCh - 1 - effDx) * srcStride + static_cast<size_t>(dy) * 2;
+                        dRow[dx * 2] = srcUV[sIdx];
+                        dRow[dx * 2 + 1] = srcUV[sIdx + 1];
+                    }
+                }
+            }
+        }
+    } else { // 270
+        for (uint32_t ty = 0; ty < outH; ty += TILE) {
+            const uint32_t yEnd = (std::min)(ty + TILE, outH);
+            for (uint32_t tx = 0; tx < outW; tx += TILE) {
+                const uint32_t xEnd = (std::min)(tx + TILE, outW);
+                for (uint32_t dy = ty; dy < yEnd; ++dy) {
+                    const uint32_t sx = srcW - 1 - dy;
+                    uint8_t* dRow = dstY + static_cast<size_t>(dy) * outW;
+                    for (uint32_t dx = tx; dx < xEnd; ++dx) {
+                        const uint32_t effDx = mirrorX ? (outW - 1 - dx) : dx;
+                        dRow[dx] = srcY[static_cast<size_t>(effDx) * srcStride + sx];
+                    }
+                }
+            }
+        }
+        const uint32_t dCh = outH / 2;
+        const uint32_t dCw = outW / 2;
+        for (uint32_t ty = 0; ty < dCh; ty += TILE) {
+            const uint32_t yEnd = (std::min)(ty + TILE, dCh);
+            for (uint32_t tx = 0; tx < dCw; tx += TILE) {
+                const uint32_t xEnd = (std::min)(tx + TILE, dCw);
+                for (uint32_t dy = ty; dy < yEnd; ++dy) {
+                    const uint32_t sx = sCw - 1 - dy;
+                    uint8_t* dRow = dstUV + static_cast<size_t>(dy) * outW;
+                    for (uint32_t dx = tx; dx < xEnd; ++dx) {
+                        const uint32_t effDx = mirrorX ? (dCw - 1 - dx) : dx;
+                        const size_t sIdx = static_cast<size_t>(effDx) * srcStride + static_cast<size_t>(sx) * 2;
+                        dRow[dx * 2] = srcUV[sIdx];
+                        dRow[dx * 2 + 1] = srcUV[sIdx + 1];
+                    }
+                }
+            }
         }
     }
 }
@@ -547,20 +643,15 @@ DESKLENS_VCAM_API int32_t desklens_vcam_push_h264_ex(
     if (!session->decoder) return -2;
 
     const uint64_t t0 = NowMicros();
-    ComPtr<IMFMediaBuffer> inBuf;
-    if (FAILED(::MFCreateMemoryBuffer(nal_size, &inBuf))) return -3;
+    if (!session->EnsureInputSample(nal_size)) return -3;
     BYTE* ptr = nullptr;
-    if (FAILED(inBuf->Lock(&ptr, nullptr, nullptr))) return -3;
+    if (FAILED(session->reusable_in_buf->Lock(&ptr, nullptr, nullptr))) return -3;
     std::memcpy(ptr, nal_data, nal_size);
-    inBuf->Unlock();
-    inBuf->SetCurrentLength(nal_size);
+    session->reusable_in_buf->Unlock();
+    session->reusable_in_buf->SetCurrentLength(nal_size);
+    session->reusable_in_sample->SetSampleTime(static_cast<LONGLONG>(timestamp_us * 10ULL));
 
-    ComPtr<IMFSample> inSample;
-    ::MFCreateSample(&inSample);
-    inSample->AddBuffer(inBuf.Get());
-    inSample->SetSampleTime(static_cast<LONGLONG>(timestamp_us * 10ULL));
-
-    HRESULT hr = session->decoder->ProcessInput(session->in_stream_id, inSample.Get(), 0);
+    HRESULT hr = session->decoder->ProcessInput(session->in_stream_id, session->reusable_in_sample.Get(), 0);
     if (hr == MF_E_NOTACCEPTING) {
         MFT_OUTPUT_DATA_BUFFER drainData{};
         drainData.dwStreamID = session->out_stream_id;
@@ -573,7 +664,13 @@ DESKLENS_VCAM_API int32_t desklens_vcam_push_h264_ex(
             if (session->output_provides_samples && drainData.pSample) drainData.pSample->Release();
         }
         if (drainData.pEvents) drainData.pEvents->Release();
-        hr = session->decoder->ProcessInput(session->in_stream_id, inSample.Get(), 0);
+        hr = session->decoder->ProcessInput(session->in_stream_id, session->reusable_in_sample.Get(), 0);
+    }
+    if (FAILED(hr)) {
+        // Recover cleanly when stream geometry/SPS changes (e.g. 720p -> 480p)
+        session->decoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        session->decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        hr = session->decoder->ProcessInput(session->in_stream_id, session->reusable_in_sample.Get(), 0);
     }
     if (FAILED(hr)) return -4;
 
@@ -613,41 +710,34 @@ DESKLENS_VCAM_API int32_t desklens_vcam_push_h264_ex(
                     const uint32_t h = session->height;
                     const uint32_t stride = session->out_stride > w ? session->out_stride : w;
                     const uint32_t minNeeded = (stride * h * 3) / 2;
-                    if (nv12Len >= minNeeded || (stride == w && nv12Len >= (w * h * 3) / 2)) {
+                    if (session->shm_ptr && (nv12Len >= minNeeded || (stride == w && nv12Len >= (w * h * 3) / 2))) {
                         const uint32_t rot = rotation_deg % 360;
                         const bool mir = (mirror_x != 0);
-                        if (rot == 0 && !mir && stride == w) {
-                            const uint32_t expected = (w * h * 3) / 2;
-                            if (desklens_vcam_push_nv12(session, nv12, expected, w, h, timestamp_us) > 0) {
+                        uint8_t* shmDst = reinterpret_cast<uint8_t*>(session->shm_ptr) + sizeof(DeskLensVcamShmHeader);
+                        const uint32_t expected = (w * h * 3) / 2;
+                        if (expected <= DESKLENS_VCAM_MAX_NV12_BYTES) {
+                            if (rot == 0 && !mir && stride == w) {
+                                std::memcpy(shmDst, nv12, expected);
+                                PublishShmHeader(session, w, h, expected, timestamp_us);
                                 published = 1;
-                            }
-                        } else if (rot == 0 && !mir) {
-                            const uint32_t expected = (w * h * 3) / 2;
-                            session->packed_nv12.resize(expected);
-                            const uint8_t* srcY = nv12;
-                            const uint8_t* srcUV = nv12 + static_cast<size_t>(stride) * h;
-                            uint8_t* dstY = session->packed_nv12.data();
-                            uint8_t* dstUV = dstY + static_cast<size_t>(w) * h;
-                            for (uint32_t y = 0; y < h; ++y) {
-                                std::memcpy(dstY + static_cast<size_t>(y) * w, srcY + static_cast<size_t>(y) * stride, w);
-                            }
-                            for (uint32_t y = 0; y < h / 2; ++y) {
-                                std::memcpy(dstUV + static_cast<size_t>(y) * w, srcUV + static_cast<size_t>(y) * stride, w);
-                            }
-                            if (desklens_vcam_push_nv12(session, session->packed_nv12.data(), expected, w, h, timestamp_us) > 0) {
+                            } else if (rot == 0 && !mir) {
+                                const uint8_t* srcY = nv12;
+                                const uint8_t* srcUV = nv12 + static_cast<size_t>(stride) * h;
+                                uint8_t* dstY = shmDst;
+                                uint8_t* dstUV = dstY + static_cast<size_t>(w) * h;
+                                for (uint32_t y = 0; y < h; ++y) {
+                                    std::memcpy(dstY + static_cast<size_t>(y) * w, srcY + static_cast<size_t>(y) * stride, w);
+                                }
+                                for (uint32_t y = 0; y < h / 2; ++y) {
+                                    std::memcpy(dstUV + static_cast<size_t>(y) * w, srcUV + static_cast<size_t>(y) * stride, w);
+                                }
+                                PublishShmHeader(session, w, h, expected, timestamp_us);
                                 published = 1;
-                            }
-                        } else {
-                            uint32_t outW = w;
-                            uint32_t outH = h;
-                            TransformNv12(nv12, w, h, stride, rot, mir, session->rotated_nv12, outW, outH);
-                            if (desklens_vcam_push_nv12(
-                                    session,
-                                    session->rotated_nv12.data(),
-                                    static_cast<uint32_t>(session->rotated_nv12.size()),
-                                    outW,
-                                    outH,
-                                    timestamp_us) > 0) {
+                            } else {
+                                uint32_t outW = w;
+                                uint32_t outH = h;
+                                TransformNv12Direct(nv12, w, h, stride, rot, mir, shmDst, outW, outH);
+                                PublishShmHeader(session, outW, outH, (outW * outH * 3) / 2, timestamp_us);
                                 published = 1;
                             }
                         }

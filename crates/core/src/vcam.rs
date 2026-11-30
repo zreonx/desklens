@@ -76,7 +76,7 @@ pub fn find_com_source_dll() -> Option<PathBuf> {
     None
 }
 
-fn find_controller_dll() -> Option<PathBuf> {
+pub(crate) fn find_controller_dll() -> Option<PathBuf> {
     for dir in candidate_dirs() {
         let p = dir.join("desklens_vcam.dll");
         if p.is_file() {

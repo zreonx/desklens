@@ -77,7 +77,7 @@ pub fn spawn_usb_reverse_watcher(port: u16, usb_ready_flag: Arc<AtomicBool>) {
             .unwrap_or(false);
 
             usb_ready_flag.store(attached, Ordering::Relaxed);
-            sleep(Duration::from_secs(if attached { 4 } else { 2 })).await;
+            sleep(Duration::from_secs(if attached { 10 } else { 6 })).await;
         }
     });
 }

@@ -1,7 +1,10 @@
 package com.desklens.mobile
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -18,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
 object StreamClient {
     const val CHANNEL_CONTROL = 0
     const val CHANNEL_CAMERA_VIDEO = 1
+    const val CHANNEL_MICROPHONE_AUDIO = 3
     const val FLAG_KEYFRAME = 0x0001
     const val FLAG_MIRROR_X = 0x0008
     private val MAGIC = byteArrayOf('D'.code.toByte(), 'L'.code.toByte(), 'N'.code.toByte(), 'S'.code.toByte())
@@ -31,6 +35,9 @@ object StreamClient {
     private val connected = AtomicBoolean(false)
     private val writeLock = Object()
     private val seqGen = AtomicInteger(0)
+    private val videoHdr = ByteArray(28)
+    private val audioHdr = ByteArray(28)
+    private val ctrlHdr = ByteArray(24)
 
     private var socket: Socket? = null
     private var outStream: BufferedOutputStream? = null
@@ -40,18 +47,26 @@ object StreamClient {
     private var desiredHeight = 720
     private var desiredFps = 30
     private var desiredFacing = "back"
+    @Volatile private var desiredMicEnabled = false
 
     fun setListener(ctx: Context, l: Listener?) {
         appContext = ctx.applicationContext
         listener = l
     }
 
-    fun connect(host: String, port: Int, width: Int, height: Int, fps: Int, facing: String) {
+    fun isConnected(): Boolean = connected.get()
+
+    fun setDesiredMicEnabled(enabled: Boolean) {
+        desiredMicEnabled = enabled
+    }
+
+    fun connect(host: String, port: Int, width: Int, height: Int, fps: Int, facing: String, micEnabled: Boolean = desiredMicEnabled) {
         disconnect(null)
         desiredWidth = width
         desiredHeight = height
         desiredFps = fps
         desiredFacing = if (facing == "front") "front" else "back"
+        desiredMicEnabled = micEnabled
 
         readerThread = Thread({
             try {
@@ -119,11 +134,30 @@ object StreamClient {
                     appContext?.let { ctx ->
                         DeskLensForegroundService.start(ctx)
                         CameraEngine.start(ctx, desiredFacing, desiredWidth, desiredHeight, desiredFps)
+                        if (desiredMicEnabled && ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            AudioEngine.start(ctx)
+                        }
                     }
                 } else {
                     emitError(msg.optString("reason", "Rejected by desktop"))
                     disconnect(null)
                 }
+            }
+            "mic_control" -> {
+                val enabled = msg.optBoolean("enabled", false)
+                desiredMicEnabled = enabled
+                var activeState = false
+                if (enabled) {
+                    val ctx = appContext
+                    if (ctx != null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        activeState = AudioEngine.start(ctx)
+                    } else {
+                        desiredMicEnabled = false
+                    }
+                } else {
+                    AudioEngine.stop()
+                }
+                emit(JSONObject().put("type", "mic_control").put("enabled", activeState))
             }
             "camera_control" -> {
                 val newW = if (msg.has("width") && !msg.isNull("width")) msg.getInt("width") else desiredWidth
@@ -190,21 +224,21 @@ object StreamClient {
 
         val spsLen = spsPps?.size ?: 0
         val payloadSize = 4 + spsLen + nal.size
-        val hdr = ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN).apply {
-            put(MAGIC)
-            put(1.toByte())
-            put(CHANNEL_CAMERA_VIDEO.toByte())
-            putShort(flags.toShort())
-            putInt(seq.toInt())
-            putLong(tsUs)
-            putInt(payloadSize)
-            putShort(width.toShort())
-            putShort(height.toShort())
-        }.array()
 
         synchronized(writeLock) {
             try {
-                os.write(hdr)
+                ByteBuffer.wrap(videoHdr).order(ByteOrder.BIG_ENDIAN).apply {
+                    put(MAGIC)
+                    put(1.toByte())
+                    put(CHANNEL_CAMERA_VIDEO.toByte())
+                    putShort(flags.toShort())
+                    putInt(seq.toInt())
+                    putLong(tsUs)
+                    putInt(payloadSize)
+                    putShort(width.toShort())
+                    putShort(height.toShort())
+                }
+                os.write(videoHdr)
                 if (spsPps != null) os.write(spsPps)
                 os.write(nal)
                 os.flush()
@@ -215,20 +249,51 @@ object StreamClient {
         }
     }
 
-    private fun sendRawFrame(channel: Int, flags: Int, seq: Long, tsUs: Long, payload: ByteArray) {
+    fun sendAudioFrame(sampleRate: Int, channels: Int, pcm: ByteArray, len: Int) {
         val os = outStream ?: return
-        val hdr = ByteBuffer.allocate(24).order(ByteOrder.BIG_ENDIAN).apply {
-            put(MAGIC)
-            put(1.toByte())
-            put(channel.toByte())
-            putShort(flags.toShort())
-            putInt(seq.toInt())
-            putLong(tsUs)
-            putInt(payload.size)
-        }.array()
+        if (!connected.get() || len <= 0) return
+        val seq = seqGen.incrementAndGet()
+        val tsUs = System.nanoTime() / 1000L
+        val payloadSize = 4 + len
+
         synchronized(writeLock) {
             try {
-                os.write(hdr)
+                ByteBuffer.wrap(audioHdr).order(ByteOrder.BIG_ENDIAN).apply {
+                    put(MAGIC)
+                    put(1.toByte())
+                    put(CHANNEL_MICROPHONE_AUDIO.toByte())
+                    putShort(0)
+                    putInt(seq)
+                    putLong(tsUs)
+                    putInt(payloadSize)
+                    putShort(sampleRate.toShort())
+                    put(channels.toByte())
+                    put(0.toByte())
+                }
+                os.write(audioHdr)
+                os.write(pcm, 0, len)
+                os.flush()
+            } catch (_: Exception) {
+                cleanupSocket()
+                emitDisconnected("Connection lost")
+            }
+        }
+    }
+
+    private fun sendRawFrame(channel: Int, flags: Int, seq: Long, tsUs: Long, payload: ByteArray) {
+        val os = outStream ?: return
+        synchronized(writeLock) {
+            try {
+                ByteBuffer.wrap(ctrlHdr).order(ByteOrder.BIG_ENDIAN).apply {
+                    put(MAGIC)
+                    put(1.toByte())
+                    put(channel.toByte())
+                    putShort(flags.toShort())
+                    putInt(seq.toInt())
+                    putLong(tsUs)
+                    putInt(payload.size)
+                }
+                os.write(ctrlHdr)
                 os.write(payload)
                 os.flush()
             } catch (_: Exception) {
@@ -240,6 +305,7 @@ object StreamClient {
 
     fun disconnect(reason: String?) {
         connected.set(false)
+        AudioEngine.stop()
         appContext?.let { ctx ->
             CameraEngine.stop(ctx)
             DeskLensForegroundService.stop(ctx)

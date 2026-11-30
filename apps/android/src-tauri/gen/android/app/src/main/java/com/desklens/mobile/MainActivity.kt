@@ -253,43 +253,109 @@ class MainActivity : TauriActivity() {
         super.onDestroy()
     }
 
-    private fun runWithCameraPermission(action: () -> Unit) {
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) {
+    private fun emitMicState(enabled: Boolean) {
+        val payload = JSONObject()
+            .put("type", "mic_state")
+            .put("enabled", enabled)
+        runOnUiThread {
+            webViewRef?.evaluateJavascript("window.__onDeskLensEvent && window.__onDeskLensEvent($payload);", null)
+        }
+    }
+
+    private fun runWithCameraPermission(includeMic: Boolean, action: () -> Unit) {
+        val needPerms = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needPerms.add(Manifest.permission.CAMERA)
+        }
+        if (includeMic && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needPerms.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needPerms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needPerms.isEmpty()) {
             action()
             return
         }
         pendingActionAfterPermission = action
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            arrayOf(Manifest.permission.CAMERA)
-        }
-        requestPermissions(perms) { ok ->
+        requestPermissions(needPerms.toTypedArray()) { ok ->
             val cb = pendingActionAfterPermission
             pendingActionAfterPermission = null
             if (ok == true) {
                 cb?.invoke()
             } else {
-                val err = JSONObject().put("type", "error").put("message", "Camera permission required")
-                runOnUiThread {
-                    webViewRef?.evaluateJavascript("window.__onDeskLensEvent && window.__onDeskLensEvent($err);", null)
+                val camGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (camGranted) {
+                    StreamClient.setDesiredMicEnabled(false)
+                    emitMicState(false)
+                    cb?.invoke()
+                } else {
+                    val err = JSONObject().put("type", "error").put("message", "Camera permission required")
+                    runOnUiThread {
+                        webViewRef?.evaluateJavascript("window.__onDeskLensEvent && window.__onDeskLensEvent($err);", null)
+                    }
                 }
             }
+        }
+    }
+
+    private fun runWithMicPermission(action: (Boolean) -> Unit) {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            action(true)
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO)) { ok ->
+            action(ok == true)
         }
     }
 
     inner class Bridge {
         @JavascriptInterface
         fun connect(host: String, port: Int, width: Int, height: Int, fps: Int, facing: String) {
+            connect(host, port, width, height, fps, facing, false)
+        }
+
+        @JavascriptInterface
+        fun connect(host: String, port: Int, width: Int, height: Int, fps: Int, facing: String, micEnabled: Boolean) {
             runOnUiThread {
-                runWithCameraPermission {
+                StreamClient.setDesiredMicEnabled(micEnabled)
+                runWithCameraPermission(micEnabled) {
                     if (orientationListener?.canDetectOrientation() != true) {
                         CameraEngine.setDisplayRotationFallback(currentDisplayRotation())
                     }
-                    StreamClient.connect(host, port, width, height, fps, facing)
+                    StreamClient.connect(host, port, width, height, fps, facing, micEnabled)
                     emitRotationState()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setMicEnabled(enabled: Boolean) {
+            runOnUiThread {
+                if (!enabled) {
+                    StreamClient.setDesiredMicEnabled(false)
+                    AudioEngine.stop()
+                    emitMicState(false)
+                    return@runOnUiThread
+                }
+                runWithMicPermission { granted ->
+                    if (granted) {
+                        StreamClient.setDesiredMicEnabled(true)
+                        if (StreamClient.isConnected()) {
+                            DeskLensForegroundService.start(this@MainActivity)
+                            AudioEngine.start(this@MainActivity)
+                        }
+                        emitMicState(true)
+                    } else {
+                        StreamClient.setDesiredMicEnabled(false)
+                        emitMicState(false)
+                        val err = JSONObject().put("type", "error").put("message", "Microphone permission required")
+                        webViewRef?.evaluateJavascript("window.__onDeskLensEvent && window.__onDeskLensEvent($err);", null)
+                    }
                 }
             }
         }

@@ -11,10 +11,11 @@ endif()
 
 add_library(desklens_vcam SHARED
     src/vcam_controller.cpp
+    src/audio_output.cpp
 )
 target_include_directories(desklens_vcam PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_definitions(desklens_vcam PRIVATE DESKLENS_VCAM_EXPORTS UNICODE _UNICODE)
-target_link_libraries(desklens_vcam PRIVATE mfplat mf mfuuid ole32 advapi32 strmiids)
+target_link_libraries(desklens_vcam PRIVATE mfplat mf mfuuid ole32 advapi32 strmiids uuid)
 
 add_library(DeskLensVirtualCameraSource SHARED
     src/vcam_media_source.cpp

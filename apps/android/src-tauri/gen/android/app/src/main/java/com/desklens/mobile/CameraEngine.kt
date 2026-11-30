@@ -182,6 +182,21 @@ object CameraEngine {
         } ?: mgr.cameraIdList.firstOrNull()
     }
 
+    private fun chooseEncoderSize(chars: CameraCharacteristics, targetW: Int, targetH: Int): Size {
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return Size(targetW, targetH)
+        val rawChoices = map.getOutputSizes(MediaCodec::class.java)
+            ?: map.getOutputSizes(SurfaceTexture::class.java)
+            ?: return Size(targetW, targetH)
+        val valid = rawChoices.filter { s ->
+            (s.width % 2 == 0) && (s.height % 2 == 0) &&
+                s.width in 320..1920 && s.height in 240..1080
+        }
+        val pool = if (valid.isNotEmpty()) valid else rawChoices.toList()
+        pool.firstOrNull { it.width == targetW && it.height == targetH }?.let { return it }
+        return pool.minByOrNull { abs(it.width - targetW) + abs(it.height - targetH) }
+            ?: Size(targetW, targetH)
+    }
+
     private fun choosePreviewSize(chars: CameraCharacteristics, targetW: Int, targetH: Int): Size {
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return Size(targetW, targetH)
         val choices = map.getOutputSizes(SurfaceTexture::class.java) ?: return Size(targetW, targetH)
@@ -278,7 +293,7 @@ object CameraEngine {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
-                setInteger(MediaFormat.KEY_OPERATING_RATE, (fps * 2).coerceAtLeast(60))
+                setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 }
@@ -287,7 +302,6 @@ object CameraEngine {
                 }
                 if (includeBaselineProfile) {
                     setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                    setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
                 }
             }
         }
@@ -313,17 +327,41 @@ object CameraEngine {
         }
         activeFacing = if (facing == "front") "front" else "back"
         if (activeFacing == "front") activeFlash = false
-        activeWidth = width
-        activeHeight = height
         activeFps = fps
-        val bitrateKbps = defaultBitrateKbps(width, fps)
+
+        val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val targetLens = if (activeFacing == "front") CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        val camId = selectStandardCameraId(mgr, targetLens) ?: run {
+            streaming.set(false)
+            return
+        }
+        val chars = mgr.getCameraCharacteristics(camId)
+        cameraChars = chars
+        activeSensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: if (activeFacing == "front") 270 else 90
+
+        val encSize = chooseEncoderSize(chars, width, height)
+        var actualW = encSize.width
+        var actualH = encSize.height
+        var bitrateKbps = defaultBitrateKbps(actualW, fps)
+
+        val mc = try {
+            createConfiguredEncoder(actualW, actualH, fps, bitrateKbps)
+        } catch (_: Exception) {
+            val fallback = chooseEncoderSize(chars, 640, 480)
+            actualW = fallback.width
+            actualH = fallback.height
+            bitrateKbps = defaultBitrateKbps(actualW, fps)
+            createConfiguredEncoder(actualW, actualH, fps, bitrateKbps)
+        }
+
+        activeWidth = actualW
+        activeHeight = actualH
         streaming.set(true)
 
         val thread = HandlerThread("DeskLensCam", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         bgThread = thread
         bgHandler = Handler(thread.looper)
 
-        val mc = createConfiguredEncoder(width, height, fps, bitrateKbps)
         val surface = mc.createInputSurface()
         mc.start()
         encoder = mc
@@ -332,22 +370,16 @@ object CameraEngine {
         StreamClient.sendControl(
             JSONObject()
                 .put("type", "camera_start")
-                .put("width", width)
-                .put("height", height)
+                .put("width", actualW)
+                .put("height", actualH)
                 .put("fps", fps)
                 .put("facing", activeFacing)
         )
 
-        startSenderLoop(width, height)
+        startSenderLoop(actualW, actualH)
         startEncoderDrainLoop(mc)
 
-        val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val targetLens = if (activeFacing == "front") CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-        val camId = selectStandardCameraId(mgr, targetLens) ?: return
-        val chars = mgr.getCameraCharacteristics(camId)
-        cameraChars = chars
-        activeSensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: if (activeFacing == "front") 270 else 90
-        val pSize = choosePreviewSize(chars, width, height)
+        val pSize = choosePreviewSize(chars, actualW, actualH)
         previewWidth = pSize.width
         previewHeight = pSize.height
         previewListener?.onCameraConfigChanged(previewWidth, previewHeight, activeSensorOrientation, activeFacing == "front")

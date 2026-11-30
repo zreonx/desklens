@@ -1,10 +1,11 @@
+pub mod audio;
 pub mod usb;
 pub mod vcam;
 
 use desklens_protocol::{
-    CameraFacing, Channel, ControlMessage, DEFAULT_PORT, DISCOVERY_PORT, DiscoveryBeacon,
-    FLAG_KEYFRAME, FrameEnvelope, FrameHeader, HEADER_SIZE, MAX_PAYLOAD_BYTES, VideoPacket,
-    decode_mirror_x, decode_rotation_deg, verify_auth_proof,
+    AudioPacket, CameraFacing, Channel, ControlMessage, DEFAULT_PORT, DISCOVERY_PORT,
+    DiscoveryBeacon, FLAG_KEYFRAME, FrameEnvelope, FrameHeader, HEADER_SIZE, MAX_PAYLOAD_BYTES,
+    VideoPacket, decode_mirror_x, decode_rotation_deg, verify_auth_proof,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,11 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HostConfig {
     pub host_name: String,
     pub port: u16,
@@ -31,6 +36,12 @@ pub struct HostConfig {
     pub password: String,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub mic_device_id: String,
+    #[serde(default = "default_one_f32")]
+    pub mic_gain: f32,
+    #[serde(default)]
+    pub mic_muted: bool,
 }
 
 impl Default for HostConfig {
@@ -46,6 +57,9 @@ impl Default for HostConfig {
             require_password: false,
             password: String::new(),
             minimize_to_tray: true,
+            mic_device_id: String::new(),
+            mic_gain: 1.0,
+            mic_muted: false,
         }
     }
 }
@@ -108,6 +122,13 @@ pub struct HostStatus {
     pub active_rotation_deg: u16,
     pub mirror_override: Option<bool>,
     pub last_error: Option<String>,
+    pub mic_active: bool,
+    pub mic_muted: bool,
+    pub mic_gain: f32,
+    pub mic_level: u8,
+    pub mic_device_id: String,
+    pub mic_error: Option<String>,
+    pub audio_devices: Vec<audio::AudioDeviceInfo>,
 }
 
 struct DecodeItem {
@@ -117,7 +138,8 @@ struct DecodeItem {
     timestamp_us: u64,
     width: u16,
     height: u16,
-    nal_bytes: Vec<u8>,
+    payload: Vec<u8>,
+    nal_offset: usize,
 }
 
 struct ActiveClientState {
@@ -146,10 +168,17 @@ pub struct DeskLensHost {
     measured_fps: Mutex<f32>,
     measured_kbps: Mutex<u32>,
     decode_us_last: Arc<AtomicU64>,
+    live_width: Arc<AtomicU16>,
+    live_height: Arc<AtomicU16>,
     rotation_override: Arc<AtomicI16>,
     mirror_override: Arc<AtomicI8>,
     active_rotation_deg: Arc<AtomicU16>,
     last_error: RwLock<Option<String>>,
+    lan_ips_cache: Mutex<(Instant, Vec<String>)>,
+    audio_devices_cache: Mutex<(Instant, Vec<audio::AudioDeviceInfo>)>,
+    audio_out: Arc<Mutex<Option<audio::AudioOutput>>>,
+    mic_active: Arc<AtomicBool>,
+    mic_error: RwLock<Option<String>>,
 }
 
 impl DeskLensHost {
@@ -175,7 +204,7 @@ impl DeskLensHost {
                         let _ = item.height;
                         let _ = item.is_keyframe;
                         if let Ok((published, decode_us)) = vc.push_h264(
-                            &item.nal_bytes,
+                            &item.payload[item.nal_offset..],
                             item.timestamp_us,
                             item.rotation_deg,
                             item.mirror_x,
@@ -190,6 +219,7 @@ impl DeskLensHost {
             })
             .expect("spawn desklens-decode thread");
 
+        let stale_ts = Instant::now() - Duration::from_secs(60);
         Arc::new(Self {
             config_path,
             config: RwLock::new(cfg),
@@ -203,10 +233,17 @@ impl DeskLensHost {
             measured_fps: Mutex::new(0.0),
             measured_kbps: Mutex::new(0),
             decode_us_last,
+            live_width: Arc::new(AtomicU16::new(0)),
+            live_height: Arc::new(AtomicU16::new(0)),
             rotation_override: Arc::new(AtomicI16::new(-1)),
             mirror_override: Arc::new(AtomicI8::new(-1)),
             active_rotation_deg: Arc::new(AtomicU16::new(0)),
             last_error: RwLock::new(None),
+            lan_ips_cache: Mutex::new((stale_ts, Vec::new())),
+            audio_devices_cache: Mutex::new((stale_ts, Vec::new())),
+            audio_out: Arc::new(Mutex::new(None)),
+            mic_active: Arc::new(AtomicBool::new(false)),
+            mic_error: RwLock::new(None),
         })
     }
 
@@ -396,8 +433,13 @@ impl DeskLensHost {
             }
         }
         *self.last_error.write().await = None;
+        *self.mic_error.write().await = None;
         self.frames_decoded.store(0, Ordering::Relaxed);
         self.frames_dropped.store(0, Ordering::Relaxed);
+        self.live_width.store(0, Ordering::Relaxed);
+        self.live_height.store(0, Ordering::Relaxed);
+        self.mic_active.store(false, Ordering::Relaxed);
+        *self.audio_out.lock().unwrap() = None;
 
         let transport = if peer.ip().is_loopback() {
             "USB (ADB)".to_string()
@@ -463,32 +505,29 @@ impl DeskLensHost {
                         win_bytes = 0;
                     }
 
-                    if let Ok(pkt) = VideoPacket::decode(&env.payload) {
+                    if let Ok((pkt_w, pkt_h)) = VideoPacket::decode_header(&env.payload) {
                         let is_key = (env.header.flags & FLAG_KEYFRAME) != 0;
                         let rotation_deg = self.effective_rotation(decode_rotation_deg(env.header.flags));
                         let mirror_x = self.effective_mirror(decode_mirror_x(env.header.flags));
                         self.active_rotation_deg.store(rotation_deg, Ordering::Relaxed);
                         let (disp_w, disp_h) = if rotation_deg == 90 || rotation_deg == 270 {
-                            (pkt.height, pkt.width)
+                            (pkt_h, pkt_w)
                         } else {
-                            (pkt.width, pkt.height)
+                            (pkt_w, pkt_h)
                         };
-                        {
-                            let mut active = self.active_client.write().await;
-                            if let Some(a) = active.as_mut() {
-                                a.width = disp_w;
-                                a.height = disp_h;
-                            }
-                        }
+                        self.live_width.store(disp_w, Ordering::Relaxed);
+                        self.live_height.store(disp_h, Ordering::Relaxed);
+
                         if let Some(tx) = self.decode_tx.lock().unwrap().as_ref() {
                             let item = DecodeItem {
                                 is_keyframe: is_key,
                                 rotation_deg,
                                 mirror_x,
                                 timestamp_us: env.header.timestamp_us,
-                                width: pkt.width,
-                                height: pkt.height,
-                                nal_bytes: pkt.nal_bytes,
+                                width: pkt_w,
+                                height: pkt_h,
+                                payload: env.payload,
+                                nal_offset: 4,
                             };
                             if let Err(mpsc::TrySendError::Full(_)) = tx.try_send(item) {
                                 // Drop stale non-keyframe under decode congestion to keep latency zero
@@ -496,6 +535,47 @@ impl DeskLensHost {
                                     self.frames_dropped.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
+                        }
+                    }
+                }
+                Channel::MicrophoneAudio => {
+                    if let Ok((sr, ch, _flags)) = AudioPacket::decode_header(&env.payload) {
+                        self.mic_active.store(true, Ordering::Relaxed);
+                        let pcm = &env.payload[4..];
+                        let cfg_snap = self.config.read().await.clone();
+                        let open_err = {
+                            let mut guard = self.audio_out.lock().unwrap();
+                            let need_open = match guard.as_ref() {
+                                Some(out) => {
+                                    out.sample_rate != sr as u32
+                                        || out.channels != ch as u32
+                                        || out.device_id != cfg_snap.mic_device_id
+                                }
+                                None => true,
+                            };
+                            let mut err_msg = None;
+                            if need_open {
+                                match audio::AudioOutput::open(&cfg_snap.mic_device_id, sr as u32, ch as u32) {
+                                    Ok(mut out) => {
+                                        out.set_gain(cfg_snap.mic_gain);
+                                        out.set_muted(cfg_snap.mic_muted);
+                                        let _ = out.push_pcm16(pcm);
+                                        *guard = Some(out);
+                                    }
+                                    Err(e) => {
+                                        *guard = None;
+                                        err_msg = Some(e);
+                                    }
+                                }
+                            } else if let Some(out) = guard.as_mut() {
+                                let _ = out.push_pcm16(pcm);
+                            }
+                            err_msg
+                        };
+                        if let Some(e) = open_err {
+                            *self.mic_error.write().await = Some(e);
+                        } else if self.mic_error.read().await.is_some() {
+                            *self.mic_error.write().await = None;
                         }
                     }
                 }
@@ -508,6 +588,8 @@ impl DeskLensHost {
                                 fps,
                                 facing,
                             } => {
+                                self.live_width.store(width, Ordering::Relaxed);
+                                self.live_height.store(height, Ordering::Relaxed);
                                 let mut active = self.active_client.write().await;
                                 if let Some(a) = active.as_mut() {
                                     a.width = width;
@@ -522,6 +604,14 @@ impl DeskLensHost {
                                         vc.set_standby();
                                     }
                                 }
+                            }
+                            ControlMessage::MicStart { .. } => {
+                                self.mic_active.store(true, Ordering::Relaxed);
+                                *self.mic_error.write().await = None;
+                            }
+                            ControlMessage::MicStop => {
+                                self.mic_active.store(false, Ordering::Relaxed);
+                                *self.audio_out.lock().unwrap() = None;
                             }
                             ControlMessage::Ping { sent_at_ms } => {
                                 let active = self.active_client.read().await;
@@ -556,9 +646,31 @@ impl DeskLensHost {
                 vc.set_standby();
             }
         }
+        self.mic_active.store(false, Ordering::Relaxed);
+        self.live_width.store(0, Ordering::Relaxed);
+        self.live_height.store(0, Ordering::Relaxed);
+        *self.audio_out.lock().unwrap() = None;
         *self.measured_fps.lock().unwrap() = 0.0;
         *self.measured_kbps.lock().unwrap() = 0;
         Ok(())
+    }
+
+    fn cached_lan_ips(&self) -> Vec<String> {
+        let mut cache = self.lan_ips_cache.lock().unwrap();
+        if cache.0.elapsed() >= Duration::from_secs(5) {
+            cache.1 = local_ipv4_addrs();
+            cache.0 = Instant::now();
+        }
+        cache.1.clone()
+    }
+
+    fn cached_audio_devices(&self) -> Vec<audio::AudioDeviceInfo> {
+        let mut cache = self.audio_devices_cache.lock().unwrap();
+        if cache.0.elapsed() >= Duration::from_secs(5) {
+            cache.1 = audio::list_devices();
+            cache.0 = Instant::now();
+        }
+        cache.1.clone()
     }
 
     pub async fn status(&self) -> HostStatus {
@@ -582,13 +694,15 @@ impl DeskLensHost {
             facing,
             torch,
         ) = if let Some(a) = active.as_ref() {
+            let lw = self.live_width.load(Ordering::Relaxed);
+            let lh = self.live_height.load(Ordering::Relaxed);
             (
                 true,
                 a.device_name.clone(),
                 a.device_model.clone(),
                 a.transport.clone(),
-                a.width,
-                a.height,
+                if lw > 0 { lw } else { a.width },
+                if lh > 0 { lh } else { a.height },
                 a.target_fps,
                 match a.facing {
                     CameraFacing::Back => "back".to_string(),
@@ -613,11 +727,18 @@ impl DeskLensHost {
         let fps = *self.measured_fps.lock().unwrap();
         let bitrate_kbps = *self.measured_kbps.lock().unwrap();
         let last_error = self.last_error.read().await.clone();
+        let mic_error = self.mic_error.read().await.clone();
+        let mic_level = self
+            .audio_out
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|o| o.level()))
+            .unwrap_or(0);
 
         HostStatus {
             host_name: cfg.host_name,
             port: cfg.port,
-            lan_ips: local_ipv4_addrs(),
+            lan_ips: self.cached_lan_ips(),
             usb_device_ready: self.usb_ready.load(Ordering::Relaxed),
             require_password: cfg.require_password,
             password: cfg.password,
@@ -652,6 +773,13 @@ impl DeskLensHost {
                 _ => None,
             },
             last_error,
+            mic_active: self.mic_active.load(Ordering::Relaxed),
+            mic_muted: cfg.mic_muted,
+            mic_gain: cfg.mic_gain,
+            mic_level,
+            mic_device_id: cfg.mic_device_id,
+            mic_error,
+            audio_devices: self.cached_audio_devices(),
         }
     }
 
@@ -728,11 +856,57 @@ impl DeskLensHost {
             .map_err(|_| "Failed to enqueue control message".to_string())
     }
 
+    pub async fn send_mic_control(&self, enabled: bool) -> Result<(), String> {
+        let env = FrameEnvelope::control(0, &ControlMessage::MicControl { enabled })
+            .map_err(|e| e.to_string())?;
+        let active = self.active_client.read().await;
+        let Some(a) = active.as_ref() else {
+            return Err("No phone connected".to_string());
+        };
+        if !enabled {
+            self.mic_active.store(false, Ordering::Relaxed);
+            *self.audio_out.lock().unwrap() = None;
+        }
+        a.ctrl_tx
+            .send(env)
+            .map_err(|_| "Failed to enqueue mic control".to_string())
+    }
+
+    pub async fn update_mic_settings(
+        &self,
+        device_id: String,
+        muted: bool,
+        gain: f32,
+    ) -> Result<HostStatus, String> {
+        let clamped_gain = gain.clamp(0.0, 4.0);
+        let device_changed = {
+            let mut cfg = self.config.write().await;
+            let changed = cfg.mic_device_id != device_id;
+            cfg.mic_device_id = device_id;
+            cfg.mic_muted = muted;
+            cfg.mic_gain = clamped_gain;
+            cfg.save_to(&self.config_path)?;
+            changed
+        };
+        if device_changed {
+            *self.audio_out.lock().unwrap() = None;
+            *self.mic_error.write().await = None;
+        } else if let Ok(guard) = self.audio_out.lock() {
+            if let Some(out) = guard.as_ref() {
+                out.set_muted(muted);
+                out.set_gain(clamped_gain);
+            }
+        }
+        Ok(self.status().await)
+    }
+
     pub async fn disconnect_client(&self) -> Result<(), String> {
         let active = self.active_client.write().await.take();
         if let Some(a) = active {
             let _ = a.disconnect_tx.send(());
         }
+        self.mic_active.store(false, Ordering::Relaxed);
+        *self.audio_out.lock().unwrap() = None;
         if let Ok(guard) = self.vcam.lock() {
             if let Some(vc) = guard.as_ref() {
                 vc.set_standby();
@@ -846,6 +1020,9 @@ mod tests {
             require_password: true,
             password: "cam-secret".to_string(),
             minimize_to_tray: false,
+            mic_device_id: "cable-id".to_string(),
+            mic_gain: 1.5,
+            mic_muted: true,
         };
         updated.save_to(&path).unwrap();
         let reloaded = HostConfig::load_from(&path);
@@ -910,6 +1087,7 @@ mod tests {
             require_password: true,
             password: "letmein".to_string(),
             minimize_to_tray: true,
+            ..HostConfig::default()
         }
         .save_to(&cfg_path)
         .unwrap();
@@ -977,6 +1155,7 @@ mod tests {
             require_password: false,
             password: String::new(),
             minimize_to_tray: true,
+            ..HostConfig::default()
         }
         .save_to(&cfg_path)
         .unwrap();

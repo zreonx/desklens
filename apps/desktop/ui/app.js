@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 
 let currentStatus = null;
 let dirtyPassword = false;
+let lastAudioDevicesSig = "";
 
 const el = (id) => document.getElementById(id);
 
@@ -76,10 +77,19 @@ function applyStatus(s) {
     errBanner.classList.add("hidden");
   }
 
-  // Highlight active remote presets
-  const resStr = `${Math.max(s.width || 0, s.height || 0)}x${Math.min(s.width || 0, s.height || 0)}`;
+  // Highlight active remote presets (match by short-side bucket so 640x480 / 720x480 / 848x480 all match 480p)
+  const w = Number(s.width || 0);
+  const h = Number(s.height || 0);
+  const shortSide = Math.min(w, h);
+  const resBucket = shortSide <= 0
+    ? ""
+    : shortSide <= 540
+      ? "848x480"
+      : shortSide <= 800
+        ? "1280x720"
+        : "1920x1080";
   document.querySelectorAll("[data-res]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.res === resStr);
+    btn.classList.toggle("active", btn.dataset.res === resBucket);
   });
   document.querySelectorAll("[data-fps]").forEach((btn) => {
     btn.classList.toggle("active", Number(btn.dataset.fps) === Number(s.target_fps));
@@ -114,6 +124,63 @@ function applyStatus(s) {
   el("decoderInfo").textContent = s.vcam_decoder
     ? `Decoder: ${s.vcam_decoder}`
     : s.vcam_note || "";
+
+  // Phone Microphone state & devices
+  const micActive = Boolean(s.mic_active);
+  const micMuted = Boolean(s.mic_muted);
+  const micToggleBtn = el("micToggleBtn");
+  const micMuteBtn = el("micMuteBtn");
+  const micStatusMeta = el("micStatusMeta");
+  const micLevelFill = el("micLevelFill");
+  const micSelect = el("micDeviceSelect");
+  const micHint = el("micHint");
+
+  micToggleBtn.disabled = !s.connected;
+  micToggleBtn.classList.toggle("active", micActive);
+  el("micToggleLabel").textContent = micActive ? "Mic: On" : "Mic: Off";
+  micMuteBtn.classList.toggle("active", micMuted);
+  micMuteBtn.textContent = micMuted ? "Muted" : "Mute";
+  micLevelFill.style.width = `${micActive && !micMuted ? Number(s.mic_level || 0) : 0}%`;
+  micStatusMeta.textContent = !s.connected
+    ? "Off"
+    : micActive
+      ? (micMuted ? "Muted" : "Live · 48 kHz")
+      : "Standby";
+
+  const devs = Array.isArray(s.audio_devices) ? s.audio_devices : [];
+  const sig = devs.map((d) => `${d.id}|${d.name}|${d.is_virtual_cable}`).join(";;");
+  if (sig !== lastAudioDevicesSig) {
+    lastAudioDevicesSig = sig;
+    const hasCable = devs.some((d) => d.is_virtual_cable);
+    micSelect.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = hasCable
+      ? "Auto (Virtual Audio Cable)"
+      : "Auto (No Virtual Cable detected)";
+    micSelect.appendChild(autoOpt);
+    for (const d of devs) {
+      const opt = document.createElement("option");
+      opt.value = d.id;
+      opt.textContent = d.is_virtual_cable ? `${d.name} (Virtual Cable)` : d.name;
+      micSelect.appendChild(opt);
+    }
+  }
+  const desiredDev = s.mic_device_id || "";
+  if (micSelect.value !== desiredDev) {
+    micSelect.value = desiredDev;
+  }
+
+  if (s.mic_error) {
+    micHint.textContent = s.mic_error;
+    micHint.classList.add("is-error");
+  } else {
+    micHint.classList.remove("is-error");
+    const hasCable = devs.some((d) => d.is_virtual_cable);
+    micHint.textContent = hasCable
+      ? "Routes phone mic into Virtual Audio Cable (select CABLE Output in Discord/OBS)."
+      : "Install VB-Audio Virtual Cable (or choose an output device) to route phone mic.";
+  }
 }
 
 async function saveSecurity(requirePassword, password, minimizeToTray) {
@@ -255,6 +322,43 @@ el("savePwdBtn").addEventListener("click", async () => {
     el("passwordInput").value,
     el("trayToggle").checked
   );
+});
+
+el("micToggleBtn").addEventListener("click", async () => {
+  if (!currentStatus || !currentStatus.connected) return;
+  const next = !currentStatus.mic_active;
+  try {
+    await invoke("set_mic_control", { args: { enabled: next } });
+  } catch (err) {
+    el("micHint").textContent = String(err);
+    el("micHint").classList.add("is-error");
+  }
+});
+
+async function saveMicSettings(deviceId, muted, gain) {
+  try {
+    const updated = await invoke("set_mic_settings", {
+      args: { device_id: deviceId, muted, gain },
+    });
+    applyStatus(updated);
+  } catch (err) {
+    el("micHint").textContent = String(err);
+    el("micHint").classList.add("is-error");
+  }
+}
+
+el("micMuteBtn").addEventListener("click", async () => {
+  const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
+  const devId = el("micDeviceSelect").value || "";
+  const gain = currentStatus && typeof currentStatus.mic_gain === "number" ? currentStatus.mic_gain : 1.0;
+  await saveMicSettings(devId, !curMuted, gain);
+});
+
+el("micDeviceSelect").addEventListener("change", async () => {
+  const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
+  const devId = el("micDeviceSelect").value || "";
+  const gain = currentStatus && typeof currentStatus.mic_gain === "number" ? currentStatus.mic_gain : 1.0;
+  await saveMicSettings(devId, curMuted, gain);
 });
 
 async function bootstrap() {

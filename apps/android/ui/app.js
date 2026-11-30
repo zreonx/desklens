@@ -23,6 +23,7 @@ let rotationMode = "auto";
 let activeStreamRotDeg = 90;
 let facing = "back";
 let torchOn = false;
+let micEnabled = false;
 let hudHidden = false;
 let pendingChallenge = null;
 
@@ -45,15 +46,17 @@ function escapeHtml(s) {
 }
 
 function updateSummary() {
-  const p = PRESETS.find((x) => x.w === selectedW && x.h === selectedH);
+  const shortSide = Math.min(selectedW, selectedH);
+  const resBucket = shortSide <= 540 ? "848x480" : shortSide <= 800 ? "1280x720" : "1920x1080";
+  const p = PRESETS.find((x) => `${x.w}x${x.h}` === resBucket);
   const resLabel = p ? p.label : `${selectedW}x${selectedH}`;
-  const resKey = `${Math.max(selectedW, selectedH)}x${Math.min(selectedW, selectedH)}`;
   const rotObj = ROTATIONS.find((r) => r.id === rotationMode) || ROTATIONS[0];
   const isPortrait = activeStreamRotDeg === 90 || activeStreamRotDeg === 270;
   const orientWord = isPortrait ? "Portrait" : "Landscape";
+  const micSuffix = micEnabled ? " · Mic" : "";
 
   document.querySelectorAll("[data-res]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.res === resKey);
+    b.classList.toggle("active", b.dataset.res === resBucket);
   });
   document.querySelectorAll("[data-fps]").forEach((b) => {
     b.classList.toggle("active", Number(b.dataset.fps) === selectedFps);
@@ -61,15 +64,19 @@ function updateSummary() {
   document.querySelectorAll("[data-rot]").forEach((b) => {
     b.classList.toggle("active", b.dataset.rot === rotationMode);
   });
+  document.querySelectorAll("[data-mic]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mic === (micEnabled ? "on" : "off"));
+  });
 
-  el("presetSummary").textContent = `${resLabel} · ${selectedFps} FPS · ${rotObj.label}`;
+  el("presetSummary").textContent = `${resLabel} · ${selectedFps} FPS · ${rotObj.label}${micSuffix}`;
   el("liveTitle").textContent = `Live · ${orientWord}`;
-  el("liveSub").textContent = `${resLabel} · ${selectedFps} FPS · ${rotObj.label} (${activeStreamRotDeg}°)`;
+  el("liveSub").textContent = `${resLabel} · ${selectedFps} FPS · ${rotObj.label} (${activeStreamRotDeg}°)${micSuffix}`;
   el("rotBtnLabel").textContent = rotObj.label;
   el("resBtnLabel").textContent = resLabel;
   el("rotCycleBtn").classList.toggle("active", rotationMode !== "auto");
   el("torchBtn").classList.toggle("active", torchOn);
   el("torchBtn").classList.toggle("is-disabled", facing === "front");
+  el("micBtn").classList.toggle("active", micEnabled);
 }
 
 function setLiveMode(active) {
@@ -139,7 +146,7 @@ function startConnect(ip, port = 9886) {
     return;
   }
   b.setRotationMode(rotationMode);
-  b.connect(ip, port, selectedW, selectedH, selectedFps, facing);
+  b.connect(ip, port, selectedW, selectedH, selectedFps, facing, micEnabled);
 }
 
 function cancelPasswordModal() {
@@ -204,6 +211,9 @@ window.__onDeskLensEvent = async (ev) => {
     if (ev.mode) rotationMode = ev.mode;
     if (typeof ev.stream_rot_deg === "number") activeStreamRotDeg = ev.stream_rot_deg;
     updateSummary();
+  } else if (ev.type === "mic_state" || ev.type === "mic_control") {
+    micEnabled = Boolean(ev.enabled);
+    updateSummary();
   } else if (ev.type === "remote_control") {
     if (ev.width && ev.height) {
       selectedW = ev.width;
@@ -236,6 +246,16 @@ document.querySelectorAll("[data-rot]").forEach((btn) => {
   btn.addEventListener("click", () => {
     rotationMode = btn.dataset.rot;
     if (bridge()) bridge().setRotationMode(rotationMode);
+    updateSummary();
+  });
+});
+
+document.querySelectorAll("[data-mic]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    micEnabled = btn.dataset.mic === "on";
+    if (bridge() && bridge().setMicEnabled) {
+      bridge().setMicEnabled(micEnabled);
+    }
     updateSummary();
   });
 });
@@ -303,6 +323,14 @@ el("torchBtn").addEventListener("click", () => {
   updateSummary();
 });
 
+el("micBtn").addEventListener("click", () => {
+  micEnabled = !micEnabled;
+  if (bridge() && bridge().setMicEnabled) {
+    bridge().setMicEnabled(micEnabled);
+  }
+  updateSummary();
+});
+
 function setHudHidden(hidden) {
   hudHidden = hidden;
   el("hudTop").classList.toggle("hud-hidden", hidden);
@@ -322,7 +350,7 @@ el("tapStage").addEventListener("click", () => {
 updateSummary();
 scanHosts();
 setInterval(() => {
-  if (!document.body.classList.contains("live-mode")) {
+  if (!document.hidden && !document.body.classList.contains("live-mode")) {
     scanHosts();
   }
 }, 4000);
