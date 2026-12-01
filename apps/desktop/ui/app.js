@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 
 let currentStatus = null;
 let dirtyPassword = false;
+let dirtyGain = false;
 let lastAudioDevicesSig = "";
 
 const el = (id) => document.getElementById(id);
@@ -132,7 +133,11 @@ function applyStatus(s) {
   const micMuteBtn = el("micMuteBtn");
   const micStatusMeta = el("micStatusMeta");
   const micLevelFill = el("micLevelFill");
+  const micLevelPct = el("micLevelPct");
+  const micGainSlider = el("micGainSlider");
+  const micGainVal = el("micGainVal");
   const micSelect = el("micDeviceSelect");
+  const micRouteInfo = el("micRouteInfo");
   const micHint = el("micHint");
 
   micToggleBtn.disabled = !s.connected;
@@ -140,14 +145,28 @@ function applyStatus(s) {
   el("micToggleLabel").textContent = micActive ? "Mic: On" : "Mic: Off";
   micMuteBtn.classList.toggle("active", micMuted);
   micMuteBtn.textContent = micMuted ? "Muted" : "Mute";
-  micLevelFill.style.width = `${micActive && !micMuted ? Number(s.mic_level || 0) : 0}%`;
+
+  const lvl = micActive && !micMuted ? Number(s.mic_level || 0) : 0;
+  micLevelFill.style.width = `${lvl}%`;
+  micLevelPct.textContent = `${lvl}%`;
+
+  if (!dirtyGain) {
+    const gainPct = Math.round(Number(s.mic_gain ?? 1.0) * 100);
+    micGainSlider.value = String(gainPct);
+    micGainVal.textContent = `${gainPct}%`;
+  }
+
+  const srKhz = s.mic_sample_rate ? `${(s.mic_sample_rate / 1000).toFixed(0)} kHz` : "48 kHz";
+  const chLabel = s.mic_channels === 2 ? "Stereo" : "Mono";
+  const kbpsPart = s.mic_bitrate_kbps ? ` · ${s.mic_bitrate_kbps} kbps` : "";
   micStatusMeta.textContent = !s.connected
     ? "Off"
     : micActive
-      ? (micMuted ? "Muted" : "Live · 48 kHz")
+      ? (micMuted ? `Muted · ${srKhz}` : `Live · ${srKhz} ${chLabel}${kbpsPart}`)
       : "Standby";
 
   const devs = Array.isArray(s.audio_devices) ? s.audio_devices : [];
+  const hasNative = devs.some((d) => d.id === "__desklens_native_mic__");
   const sig = devs.map((d) => `${d.id}|${d.name}|${d.is_virtual_cable}`).join(";;");
   if (sig !== lastAudioDevicesSig) {
     lastAudioDevicesSig = sig;
@@ -155,14 +174,17 @@ function applyStatus(s) {
     micSelect.innerHTML = "";
     const autoOpt = document.createElement("option");
     autoOpt.value = "";
-    autoOpt.textContent = hasCable
-      ? "Auto (Virtual Audio Cable)"
-      : "Auto (No Virtual Cable detected)";
+    autoOpt.textContent = hasNative
+      ? "Auto (DeskLens Microphone)"
+      : hasCable
+        ? "Auto (Virtual Audio Cable)"
+        : "Auto (No virtual mic detected)";
     micSelect.appendChild(autoOpt);
     for (const d of devs) {
       const opt = document.createElement("option");
       opt.value = d.id;
-      opt.textContent = d.is_virtual_cable ? `${d.name} (Virtual Cable)` : d.name;
+      const needsTag = d.is_virtual_cable && !/virtual|cable|native/i.test(d.name);
+      opt.textContent = needsTag ? `${d.name} (Virtual Cable)` : d.name;
       micSelect.appendChild(opt);
     }
   }
@@ -171,15 +193,33 @@ function applyStatus(s) {
     micSelect.value = desiredDev;
   }
 
+  if (s.mic_capture_hint) {
+    micRouteInfo.textContent = `App input: Select "${s.mic_capture_hint}" in Discord, OBS, or Zoom.`;
+    micRouteInfo.classList.remove("hidden");
+  } else if (s.mic_output_device_name) {
+    micRouteInfo.textContent = `Output: ${s.mic_output_device_name}`;
+    micRouteInfo.classList.remove("hidden");
+  } else {
+    micRouteInfo.textContent = "";
+    micRouteInfo.classList.add("hidden");
+  }
+
   if (s.mic_error) {
     micHint.textContent = s.mic_error;
     micHint.classList.add("is-error");
   } else {
     micHint.classList.remove("is-error");
     const hasCable = devs.some((d) => d.is_virtual_cable);
-    micHint.textContent = hasCable
-      ? "Routes phone mic into Virtual Audio Cable (select CABLE Output in Discord/OBS)."
-      : "Install VB-Audio Virtual Cable (or choose an output device) to route phone mic.";
+    if (s.mic_native_driver_active || hasNative) {
+      micHint.textContent =
+        "Standalone DeskLens Microphone driver detected; 48 kHz PCM audio streams directly into Windows capture apps.";
+    } else if (hasCable) {
+      micHint.textContent =
+        "Native kernel driver not installed; DeskLens falls back cleanly by streaming 48 kHz PCM into your Virtual Audio Cable.";
+    } else {
+      micHint.textContent =
+        "Install the WHQL-signed DeskLens Virtual Mic driver (or VB-Audio Virtual Cable / pick an output device) to route phone audio.";
+    }
   }
 }
 
@@ -357,7 +397,20 @@ el("micMuteBtn").addEventListener("click", async () => {
 el("micDeviceSelect").addEventListener("change", async () => {
   const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
   const devId = el("micDeviceSelect").value || "";
-  const gain = currentStatus && typeof currentStatus.mic_gain === "number" ? currentStatus.mic_gain : 1.0;
+  const gain = Number(el("micGainSlider").value) / 100.0;
+  await saveMicSettings(devId, curMuted, gain);
+});
+
+el("micGainSlider").addEventListener("input", () => {
+  dirtyGain = true;
+  el("micGainVal").textContent = `${el("micGainSlider").value}%`;
+});
+
+el("micGainSlider").addEventListener("change", async () => {
+  dirtyGain = false;
+  const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
+  const devId = el("micDeviceSelect").value || "";
+  const gain = Number(el("micGainSlider").value) / 100.0;
   await saveMicSettings(devId, curMuted, gain);
 });
 

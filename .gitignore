@@ -9,6 +9,8 @@ target/
 
 # Native CMake build outputs
 native/windows/virtual-camera/build/
+native/windows/virtual-mic/build/
+native/windows/virtual-mic/installer/build/
 
 # Tauri auto-generated capability schemas
 **/gen/schemas/

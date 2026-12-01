@@ -16,6 +16,7 @@ object AudioEngine {
     private const val CHANNELS = 1
     private const val FRAME_BYTES = 1920 // 20 ms @ 48 kHz mono 16-bit PCM
 
+    private val stateLock = Object()
     private val running = AtomicBoolean(false)
     private var captureThread: Thread? = null
     @Volatile private var recorder: AudioRecord? = null
@@ -23,7 +24,7 @@ object AudioEngine {
     fun isRunning(): Boolean = running.get()
 
     @SuppressLint("MissingPermission")
-    fun start(context: Context): Boolean {
+    fun start(context: Context): Boolean = synchronized(stateLock) {
         if (running.get()) return true
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -94,7 +95,7 @@ object AudioEngine {
         }
     }
 
-    fun stop() {
+    fun stop() = synchronized(stateLock) {
         val wasRunning = running.getAndSet(false)
         try { recorder?.stop() } catch (_: Exception) {}
         try { captureThread?.join(250) } catch (_: Exception) {}

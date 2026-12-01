@@ -15,6 +15,8 @@
 extern "C" {
 #endif
 
+#define DESKLENS_AUDIO_NATIVE_MIC_ID "__desklens_native_mic__"
+
 typedef struct DeskLensAudioDeviceInfo {
     char id[256];
     char name[128];
@@ -23,6 +25,8 @@ typedef struct DeskLensAudioDeviceInfo {
 } DeskLensAudioDeviceInfo;
 
 typedef struct DeskLensAudioSession DeskLensAudioSession;
+
+DESKLENS_VCAM_API uint32_t desklens_audio_has_native_mic(void);
 
 DESKLENS_VCAM_API int32_t desklens_audio_list_devices(
     DeskLensAudioDeviceInfo* out_list,

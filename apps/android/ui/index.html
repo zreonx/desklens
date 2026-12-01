@@ -75,7 +75,10 @@
           </div>
 
           <div class="field">
-            <span class="field-label">Microphone</span>
+            <div class="section-head">
+              <span class="field-label">Microphone</span>
+              <span class="section-meta">48 kHz Mono · Echo Cancel</span>
+            </div>
             <div class="seg-group" role="group" aria-label="Microphone">
               <button class="seg active" data-mic="off" type="button">Off</button>
               <button class="seg" data-mic="on" type="button">On (48 kHz)</button>
@@ -173,7 +176,7 @@
           <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
           <line x1="12" y1="19" x2="12" y2="22" />
         </svg>
-        <span>Mic</span>
+        <span id="micBtnLabel">Mic Off</span>
       </button>
 
       <button id="hideHudBtn" class="tool-btn" type="button">

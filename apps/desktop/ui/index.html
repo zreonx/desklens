@@ -222,12 +222,20 @@
               <div class="mic-meter" aria-label="Microphone level">
                 <div id="micLevelFill" class="mic-meter-fill"></div>
               </div>
+              <span id="micLevelPct" class="section-meta tabular mic-pct">0%</span>
+            </div>
+
+            <div class="mic-gain-row">
+              <label class="field-label" for="micGainSlider">Gain</label>
+              <input id="micGainSlider" class="range" type="range" min="0" max="200" step="5" value="100" />
+              <span id="micGainVal" class="section-meta tabular mic-pct">100%</span>
             </div>
 
             <select id="micDeviceSelect" class="select" aria-label="Microphone output device">
               <option value="">Auto (Virtual Audio Cable)</option>
             </select>
-            <p id="micHint" class="mic-hint">Routes phone audio to VB-Cable for Discord, OBS, and Zoom.</p>
+            <p id="micRouteInfo" class="mic-route"></p>
+            <p id="micHint" class="mic-hint">Windows requires a signed kernel driver for native virtual mics; DeskLens routes 48 kHz PCM audio via Virtual Audio Cable.</p>
           </div>
 
           <div class="vcam-footer">

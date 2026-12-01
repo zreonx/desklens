@@ -1,0 +1,87 @@
+; DeskLens Virtual Microphone Kernel Audio Driver (WDM PortCls WaveRT)
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=MEDIA
+ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderName%
+DriverVer=12/01/2026,0.2.1.0
+CatalogFile=desklens_mic.cat
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=DeskLens,NTamd64
+
+[DeskLens.NTamd64]
+%DeviceDesc%=DeskLensMic_Install,ROOT\DeskLensMic
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+desklens_mic.sys=1
+
+[DestinationDirs]
+DeskLensMic.CopyFiles=12 ; %SystemRoot%\system32\drivers
+
+[DeskLensMic.CopyFiles]
+desklens_mic.sys
+
+[DeskLensMic_Install]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=DeskLensMic.CopyFiles
+AddReg=DeskLensMic.AddReg
+
+[DeskLensMic_Install.Services]
+AddService=desklens_mic,0x00000002,DeskLensMic_Service_Inst
+
+[DeskLensMic_Service_Inst]
+DisplayName=%ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\desklens_mic.sys
+
+[DeskLensMic.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,redbook"
+HKR,,Driver,,desklens_mic.sys
+HKR,Drivers,SubClasses,,"wave,topology"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\topology\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%WaveFriendlyName%
+HKR,Drivers\topology\wdmaud.drv,Description,,%TopoFriendlyName%
+
+[DeskLensMic_Install.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,DeskLensMic.Interface.Wave
+AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,DeskLensMic.Interface.Wave
+AddInterface=%KSCATEGORY_CAPTURE%,%KSNAME_Wave%,DeskLensMic.Interface.Wave
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,DeskLensMic.Interface.Topology
+
+[DeskLensMic.Interface.Wave]
+AddReg=DeskLensMic.Interface.Wave.AddReg
+
+[DeskLensMic.Interface.Wave.AddReg]
+HKR,,FriendlyName,,%WaveFriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[DeskLensMic.Interface.Topology]
+AddReg=DeskLensMic.Interface.Topology.AddReg
+
+[DeskLensMic.Interface.Topology.AddReg]
+HKR,,FriendlyName,,%TopoFriendlyName%
+
+[Strings]
+ProviderName="DeskLens"
+ManufacturerName="DeskLens"
+DiskName="DeskLens Virtual Microphone Driver Disk"
+DeviceDesc="DeskLens Virtual Microphone Device"
+ServiceDesc="DeskLens Virtual Microphone Service"
+WaveFriendlyName="DeskLens Microphone"
+TopoFriendlyName="DeskLens Microphone Mixer"
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSNAME_Wave="Wave"
+KSNAME_Topology="Topology"

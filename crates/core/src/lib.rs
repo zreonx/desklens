@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI16, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI16, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -127,6 +127,13 @@ pub struct HostStatus {
     pub mic_gain: f32,
     pub mic_level: u8,
     pub mic_device_id: String,
+    pub mic_sample_rate: u32,
+    pub mic_channels: u8,
+    pub mic_bitrate_kbps: u32,
+    pub mic_packets_received: u64,
+    pub mic_native_driver_active: bool,
+    pub mic_output_device_name: String,
+    pub mic_capture_hint: String,
     pub mic_error: Option<String>,
     pub audio_devices: Vec<audio::AudioDeviceInfo>,
 }
@@ -178,6 +185,9 @@ pub struct DeskLensHost {
     audio_devices_cache: Mutex<(Instant, Vec<audio::AudioDeviceInfo>)>,
     audio_out: Arc<Mutex<Option<audio::AudioOutput>>>,
     mic_active: Arc<AtomicBool>,
+    mic_sample_rate: Arc<AtomicU32>,
+    mic_channels: Arc<AtomicU8>,
+    mic_packets_received: Arc<AtomicU64>,
     mic_error: RwLock<Option<String>>,
 }
 
@@ -243,6 +253,9 @@ impl DeskLensHost {
             audio_devices_cache: Mutex::new((stale_ts, Vec::new())),
             audio_out: Arc::new(Mutex::new(None)),
             mic_active: Arc::new(AtomicBool::new(false)),
+            mic_sample_rate: Arc::new(AtomicU32::new(0)),
+            mic_channels: Arc::new(AtomicU8::new(0)),
+            mic_packets_received: Arc::new(AtomicU64::new(0)),
             mic_error: RwLock::new(None),
         })
     }
@@ -439,6 +452,9 @@ impl DeskLensHost {
         self.live_width.store(0, Ordering::Relaxed);
         self.live_height.store(0, Ordering::Relaxed);
         self.mic_active.store(false, Ordering::Relaxed);
+        self.mic_sample_rate.store(0, Ordering::Relaxed);
+        self.mic_channels.store(0, Ordering::Relaxed);
+        self.mic_packets_received.store(0, Ordering::Relaxed);
         *self.audio_out.lock().unwrap() = None;
 
         let transport = if peer.ip().is_loopback() {
@@ -541,6 +557,9 @@ impl DeskLensHost {
                 Channel::MicrophoneAudio => {
                     if let Ok((sr, ch, _flags)) = AudioPacket::decode_header(&env.payload) {
                         self.mic_active.store(true, Ordering::Relaxed);
+                        self.mic_sample_rate.store(sr as u32, Ordering::Relaxed);
+                        self.mic_channels.store(ch, Ordering::Relaxed);
+                        self.mic_packets_received.fetch_add(1, Ordering::Relaxed);
                         let pcm = &env.payload[4..];
                         let cfg_snap = self.config.read().await.clone();
                         let open_err = {
@@ -605,12 +624,18 @@ impl DeskLensHost {
                                     }
                                 }
                             }
-                            ControlMessage::MicStart { .. } => {
+                            ControlMessage::MicStart { sample_rate, channels } => {
                                 self.mic_active.store(true, Ordering::Relaxed);
+                                self.mic_sample_rate.store(sample_rate, Ordering::Relaxed);
+                                self.mic_channels.store(channels, Ordering::Relaxed);
+                                self.mic_packets_received.store(0, Ordering::Relaxed);
                                 *self.mic_error.write().await = None;
                             }
                             ControlMessage::MicStop => {
                                 self.mic_active.store(false, Ordering::Relaxed);
+                                self.mic_sample_rate.store(0, Ordering::Relaxed);
+                                self.mic_channels.store(0, Ordering::Relaxed);
+                                self.mic_packets_received.store(0, Ordering::Relaxed);
                                 *self.audio_out.lock().unwrap() = None;
                             }
                             ControlMessage::Ping { sent_at_ms } => {
@@ -647,6 +672,9 @@ impl DeskLensHost {
             }
         }
         self.mic_active.store(false, Ordering::Relaxed);
+        self.mic_sample_rate.store(0, Ordering::Relaxed);
+        self.mic_channels.store(0, Ordering::Relaxed);
+        self.mic_packets_received.store(0, Ordering::Relaxed);
         self.live_width.store(0, Ordering::Relaxed);
         self.live_height.store(0, Ordering::Relaxed);
         *self.audio_out.lock().unwrap() = None;
@@ -734,6 +762,32 @@ impl DeskLensHost {
             .ok()
             .and_then(|g| g.as_ref().map(|o| o.level()))
             .unwrap_or(0);
+        let audio_devices = self.cached_audio_devices();
+        let (mic_output_device_name, mic_capture_hint) =
+            resolve_mic_route(&cfg.mic_device_id, &audio_devices);
+        let mic_active = self.mic_active.load(Ordering::Relaxed);
+        let mic_sample_rate = if mic_active {
+            let sr = self.mic_sample_rate.load(Ordering::Relaxed);
+            if sr > 0 { sr } else { 48000 }
+        } else {
+            0
+        };
+        let mic_channels = if mic_active {
+            let ch = self.mic_channels.load(Ordering::Relaxed);
+            if ch > 0 { ch } else { 1 }
+        } else {
+            0
+        };
+        let mic_bitrate_kbps = if mic_active {
+            (mic_sample_rate * (mic_channels as u32) * 16) / 1000
+        } else {
+            0
+        };
+
+        let mic_native_driver_active = audio_devices
+            .iter()
+            .any(|d| d.id == audio::NATIVE_MIC_DEVICE_ID)
+            && (cfg.mic_device_id.is_empty() || cfg.mic_device_id == audio::NATIVE_MIC_DEVICE_ID);
 
         HostStatus {
             host_name: cfg.host_name,
@@ -773,13 +827,20 @@ impl DeskLensHost {
                 _ => None,
             },
             last_error,
-            mic_active: self.mic_active.load(Ordering::Relaxed),
+            mic_active,
             mic_muted: cfg.mic_muted,
             mic_gain: cfg.mic_gain,
             mic_level,
             mic_device_id: cfg.mic_device_id,
+            mic_sample_rate,
+            mic_channels,
+            mic_bitrate_kbps,
+            mic_packets_received: self.mic_packets_received.load(Ordering::Relaxed),
+            mic_native_driver_active,
+            mic_output_device_name,
+            mic_capture_hint,
             mic_error,
-            audio_devices: self.cached_audio_devices(),
+            audio_devices,
         }
     }
 
@@ -865,6 +926,9 @@ impl DeskLensHost {
         };
         if !enabled {
             self.mic_active.store(false, Ordering::Relaxed);
+            self.mic_sample_rate.store(0, Ordering::Relaxed);
+            self.mic_channels.store(0, Ordering::Relaxed);
+            self.mic_packets_received.store(0, Ordering::Relaxed);
             *self.audio_out.lock().unwrap() = None;
         }
         a.ctrl_tx
@@ -997,6 +1061,31 @@ pub fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn resolve_mic_route(selected_id: &str, devices: &[audio::AudioDeviceInfo]) -> (String, String) {
+    let chosen = if selected_id.is_empty() {
+        devices
+            .iter()
+            .find(|d| d.id == audio::NATIVE_MIC_DEVICE_ID)
+            .or_else(|| devices.iter().find(|d| d.is_virtual_cable))
+    } else {
+        devices.iter().find(|d| d.id == selected_id)
+    };
+    let Some(dev) = chosen else {
+        return (String::new(), String::new());
+    };
+    let lower = dev.name.to_ascii_lowercase();
+    let capture_hint = if dev.id == audio::NATIVE_MIC_DEVICE_ID || lower.contains("desklens microphone") {
+        "DeskLens Microphone".to_string()
+    } else if lower.contains("cable input") {
+        "CABLE Output (VB-Audio Virtual Cable)".to_string()
+    } else if lower.contains("voicemeeter") {
+        "VoiceMeeter Output".to_string()
+    } else {
+        String::new()
+    };
+    (dev.name.clone(), capture_hint)
 }
 
 #[cfg(test)]
@@ -1183,5 +1272,43 @@ mod tests {
         assert_eq!(s2.rotation_override, None);
         assert_eq!(s2.mirror_override, None);
         assert_eq!(host.effective_rotation(180), 180);
+    }
+
+    #[test]
+    fn resolve_mic_route_maps_virtual_cables() {
+        let devs = vec![
+            audio::AudioDeviceInfo {
+                id: "spk".to_string(),
+                name: "Speakers (Realtek)".to_string(),
+                is_virtual_cable: false,
+                is_default: true,
+            },
+            audio::AudioDeviceInfo {
+                id: "vb".to_string(),
+                name: "CABLE Input (VB-Audio Virtual Cable)".to_string(),
+                is_virtual_cable: true,
+                is_default: false,
+            },
+        ];
+        let (out, cap) = resolve_mic_route("", &devs);
+        assert_eq!(out, "CABLE Input (VB-Audio Virtual Cable)");
+        assert_eq!(cap, "CABLE Output (VB-Audio Virtual Cable)");
+
+        let (out2, cap2) = resolve_mic_route("spk", &devs);
+        assert_eq!(out2, "Speakers (Realtek)");
+        assert_eq!(cap2, "");
+
+        let devs_with_native = vec![
+            audio::AudioDeviceInfo {
+                id: audio::NATIVE_MIC_DEVICE_ID.to_string(),
+                name: "DeskLens Microphone (Native Driver)".to_string(),
+                is_virtual_cable: true,
+                is_default: false,
+            },
+            devs[1].clone(),
+        ];
+        let (out3, cap3) = resolve_mic_route("", &devs_with_native);
+        assert_eq!(out3, "DeskLens Microphone (Native Driver)");
+        assert_eq!(cap3, "DeskLens Microphone");
     }
 }

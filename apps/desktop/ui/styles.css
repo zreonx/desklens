@@ -695,6 +695,50 @@ input[type="password"]:focus {
   transition: width 120ms linear;
 }
 
+.mic-pct {
+  min-width: 34px;
+  text-align: right;
+}
+
+.mic-gain-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.range {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--surface-active);
+  border-radius: var(--r-full);
+  outline: none;
+  cursor: pointer;
+}
+
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  cursor: pointer;
+}
+
+.mic-route {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.mic-route strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
 .select {
   width: 100%;
   height: 32px;

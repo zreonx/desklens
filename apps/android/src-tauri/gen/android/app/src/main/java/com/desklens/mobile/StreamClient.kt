@@ -10,11 +10,13 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -38,6 +40,9 @@ object StreamClient {
     private val videoHdr = ByteArray(28)
     private val audioHdr = ByteArray(28)
     private val ctrlHdr = ByteArray(24)
+    private val controlExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskLensCtrl").apply { isDaemon = true }
+    }
 
     private var socket: Socket? = null
     private var outStream: BufferedOutputStream? = null
@@ -197,7 +202,9 @@ object StreamClient {
 
     fun sendControl(json: JSONObject) {
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
-        sendRawFrame(CHANNEL_CONTROL, 0, seqGen.incrementAndGet().toLong(), 0L, bytes)
+        controlExecutor.execute {
+            sendRawFrame(CHANNEL_CONTROL, 0, seqGen.incrementAndGet().toLong(), 0L, bytes)
+        }
     }
 
     fun sendCameraFrame(
@@ -242,7 +249,7 @@ object StreamClient {
                 if (spsPps != null) os.write(spsPps)
                 os.write(nal)
                 os.flush()
-            } catch (_: Exception) {
+            } catch (_: IOException) {
                 cleanupSocket()
                 emitDisconnected("Connection lost")
             }
@@ -273,7 +280,7 @@ object StreamClient {
                 os.write(audioHdr)
                 os.write(pcm, 0, len)
                 os.flush()
-            } catch (_: Exception) {
+            } catch (_: IOException) {
                 cleanupSocket()
                 emitDisconnected("Connection lost")
             }
@@ -282,6 +289,7 @@ object StreamClient {
 
     private fun sendRawFrame(channel: Int, flags: Int, seq: Long, tsUs: Long, payload: ByteArray) {
         val os = outStream ?: return
+        if (!connected.get()) return
         synchronized(writeLock) {
             try {
                 ByteBuffer.wrap(ctrlHdr).order(ByteOrder.BIG_ENDIAN).apply {
@@ -296,7 +304,7 @@ object StreamClient {
                 os.write(ctrlHdr)
                 os.write(payload)
                 os.flush()
-            } catch (_: Exception) {
+            } catch (_: IOException) {
                 cleanupSocket()
                 emitDisconnected("Connection lost")
             }

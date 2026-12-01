@@ -77,6 +77,7 @@ function updateSummary() {
   el("torchBtn").classList.toggle("active", torchOn);
   el("torchBtn").classList.toggle("is-disabled", facing === "front");
   el("micBtn").classList.toggle("active", micEnabled);
+  el("micBtnLabel").textContent = micEnabled ? "Mic On" : "Mic Off";
 }
 
 function setLiveMode(active) {

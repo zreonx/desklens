@@ -1,4 +1,5 @@
 #include "desklens_audio.h"
+#include "desklens_mic_ioctl.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -72,8 +74,83 @@ bool IsVirtualCableName(const std::string& name) {
            ContainsCaseInsensitive(name, "virtual");
 }
 
+HANDLE OpenNativeMicHandle(DWORD desiredAccess) {
+    HANDLE h = ::CreateFileW(
+        DESKLENS_MIC_USER_PATH_W,
+        desiredAccess,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return nullptr;
+    }
+
+    DeskLensMicDriverInfo info{};
+    DWORD returned = 0;
+    BOOL ok = ::DeviceIoControl(
+        h,
+        IOCTL_DESKLENS_MIC_GET_INFO,
+        nullptr,
+        0,
+        &info,
+        sizeof(info),
+        &returned,
+        nullptr);
+    if (!ok || returned < sizeof(info) || info.version != DESKLENS_MIC_PROTOCOL_VERSION) {
+        ::CloseHandle(h);
+        return nullptr;
+    }
+    return h;
+}
+
+bool ProbeNativeMicDriver() {
+    HANDLE h = OpenNativeMicHandle(GENERIC_READ);
+    if (!h) {
+        return false;
+    }
+    ::CloseHandle(h);
+    return true;
+}
+
+uint32_t ScaleAndMeasurePcm(
+    const int16_t* inSamples,
+    int16_t* outSamples,
+    size_t totalSamples,
+    size_t activeSamples,
+    float gainValue) {
+    double sumSq = 0.0;
+    for (size_t i = 0; i < totalSamples; ++i) {
+        float s = static_cast<float>(inSamples[i]) * gainValue;
+        if (s > 32767.0f) s = 32767.0f;
+        else if (s < -32768.0f) s = -32768.0f;
+        const int16_t clamped = static_cast<int16_t>(s);
+        outSamples[i] = clamped;
+        if (i < activeSamples) {
+            const double norm = static_cast<double>(clamped) / 32768.0;
+            sumSq += norm * norm;
+        }
+    }
+    if (activeSamples == 0) {
+        return 0;
+    }
+    const double rms = std::sqrt(sumSq / static_cast<double>(activeSamples));
+    return static_cast<uint32_t>((std::min)(100.0, rms * 260.0));
+}
+
 std::vector<DeskLensAudioDeviceInfo> EnumerateRenderDevices() {
     std::vector<DeskLensAudioDeviceInfo> result;
+
+    if (ProbeNativeMicDriver()) {
+        DeskLensAudioDeviceInfo nativeInfo{};
+        std::snprintf(nativeInfo.id, sizeof(nativeInfo.id), "%s", DESKLENS_AUDIO_NATIVE_MIC_ID);
+        std::snprintf(nativeInfo.name, sizeof(nativeInfo.name), "DeskLens Microphone (Native Driver)");
+        nativeInfo.is_virtual_cable = 1u;
+        nativeInfo.is_default = 0u;
+        result.push_back(nativeInfo);
+    }
+
     HRESULT hrCo = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool shouldUninit = SUCCEEDED(hrCo);
 
@@ -149,6 +226,11 @@ struct DeskLensAudioSession {
     std::atomic<float> gain{1.0f};
     std::atomic<bool> muted{false};
     std::atomic<uint32_t> level{0};
+
+    bool use_native_driver{false};
+    HANDLE native_handle{nullptr};
+    std::mutex native_mutex;
+    std::vector<int16_t> native_scratch;
 
     HANDLE stop_event{nullptr};
     HANDLE buffer_event{nullptr};
@@ -328,23 +410,10 @@ struct DeskLensAudioSession {
             }
 
             int16_t* outSamples = reinterpret_cast<int16_t*>(pData);
-            double sumSq = 0.0;
-            for (size_t i = 0; i < wantedSamples; ++i) {
-                float s = static_cast<float>(temp[i]) * g;
-                if (s > 32767.0f) s = 32767.0f;
-                else if (s < -32768.0f) s = -32768.0f;
-                const int16_t clamped = static_cast<int16_t>(s);
-                outSamples[i] = clamped;
-                if (i < popped) {
-                    const double norm = static_cast<double>(clamped) / 32768.0;
-                    sumSq += norm * norm;
-                }
-            }
+            const uint32_t pct = ScaleAndMeasurePcm(
+                temp.data(), outSamples, wantedSamples, popped, g);
 
             renderClient->ReleaseBuffer(availFrames, 0);
-
-            const double rms = std::sqrt(sumSq / static_cast<double>(popped));
-            uint32_t pct = static_cast<uint32_t>((std::min)(100.0, rms * 260.0));
             level.store(pct, std::memory_order_relaxed);
         }
 
@@ -353,16 +422,80 @@ struct DeskLensAudioSession {
         if (shouldUninit) ::CoUninitialize();
     }
 
+    int32_t PushNativePcm(const int16_t* samples, uint32_t sample_count) {
+        std::lock_guard<std::mutex> lock(native_mutex);
+        if (!native_handle || !running.load(std::memory_order_relaxed)) {
+            return -2;
+        }
+
+        size_t monoCount = sample_count;
+        if (channels == 2) {
+            monoCount = sample_count / 2;
+        }
+        if (monoCount == 0) {
+            return 0;
+        }
+
+        native_scratch.resize(monoCount);
+        const bool isMuted = muted.load(std::memory_order_relaxed);
+        if (isMuted) {
+            std::fill(native_scratch.begin(), native_scratch.end(), int16_t{0});
+            level.store(0, std::memory_order_relaxed);
+        } else {
+            const float g = gain.load(std::memory_order_relaxed);
+            if (channels == 2) {
+                for (size_t i = 0; i < monoCount; ++i) {
+                    const int32_t avg = (static_cast<int32_t>(samples[i * 2]) +
+                                         static_cast<int32_t>(samples[i * 2 + 1])) / 2;
+                    native_scratch[i] = static_cast<int16_t>(avg);
+                }
+                const uint32_t pct = ScaleAndMeasurePcm(
+                    native_scratch.data(), native_scratch.data(), monoCount, monoCount, g);
+                level.store(pct, std::memory_order_relaxed);
+            } else {
+                const uint32_t pct = ScaleAndMeasurePcm(
+                    samples, native_scratch.data(), monoCount, monoCount, g);
+                level.store(pct, std::memory_order_relaxed);
+            }
+        }
+
+        DWORD bytesWritten = 0;
+        BOOL ok = ::DeviceIoControl(
+            native_handle,
+            IOCTL_DESKLENS_MIC_WRITE_PCM,
+            native_scratch.data(),
+            static_cast<DWORD>(monoCount * sizeof(int16_t)),
+            nullptr,
+            0,
+            &bytesWritten,
+            nullptr);
+        if (!ok) {
+            running.store(false);
+            level.store(0, std::memory_order_relaxed);
+            return -2;
+        }
+        return 0;
+    }
+
     ~DeskLensAudioSession() {
         running.store(false);
         if (stop_event) ::SetEvent(stop_event);
         if (render_thread.joinable()) render_thread.join();
         if (stop_event) ::CloseHandle(stop_event);
         if (buffer_event) ::CloseHandle(buffer_event);
+        std::lock_guard<std::mutex> lock(native_mutex);
+        if (native_handle) {
+            ::CloseHandle(native_handle);
+            native_handle = nullptr;
+        }
     }
 };
 
 extern "C" {
+
+DESKLENS_VCAM_API uint32_t desklens_audio_has_native_mic(void) {
+    return ProbeNativeMicDriver() ? 1u : 0u;
+}
 
 DESKLENS_VCAM_API int32_t desklens_audio_list_devices(
     DeskLensAudioDeviceInfo* out_list,
@@ -384,14 +517,45 @@ DESKLENS_VCAM_API DeskLensAudioSession* desklens_audio_create(
     const char* device_id_utf8,
     uint32_t sample_rate,
     uint32_t channels) {
+    const bool explicitId = (device_id_utf8 && device_id_utf8[0] != '\0');
+    const bool wantsNative = explicitId && (std::strcmp(device_id_utf8, DESKLENS_AUDIO_NATIVE_MIC_ID) == 0);
+
+    if (wantsNative || !explicitId) {
+        HANDLE nativeHandle = OpenNativeMicHandle(GENERIC_READ | GENERIC_WRITE);
+        if (nativeHandle) {
+            DWORD bytesReturned = 0;
+            ::DeviceIoControl(
+                nativeHandle,
+                IOCTL_DESKLENS_MIC_RESET,
+                nullptr,
+                0,
+                nullptr,
+                0,
+                &bytesReturned,
+                nullptr);
+
+            auto* s = new DeskLensAudioSession();
+            s->sample_rate = sample_rate ? sample_rate : 48000;
+            s->channels = channels ? channels : 1;
+            s->device_id = DESKLENS_AUDIO_NATIVE_MIC_ID;
+            s->use_native_driver = true;
+            s->native_handle = nativeHandle;
+            s->running.store(true);
+            return s;
+        }
+        if (wantsNative) {
+            return nullptr;
+        }
+    }
+
     std::string chosenId;
-    if (device_id_utf8 && device_id_utf8[0] != '\0') {
+    if (explicitId) {
         chosenId = device_id_utf8;
     } else {
-        // Auto mode: strictly select the first virtual audio cable (never speakers)
+        // Auto fallback: select the first virtual audio cable (never physical speakers)
         auto devices = EnumerateRenderDevices();
         for (const auto& d : devices) {
-            if (d.is_virtual_cable) {
+            if (d.is_virtual_cable && std::strcmp(d.id, DESKLENS_AUDIO_NATIVE_MIC_ID) != 0) {
                 chosenId = d.id;
                 break;
             }
@@ -422,6 +586,9 @@ DESKLENS_VCAM_API int32_t desklens_audio_push_pcm16(
     uint32_t sample_count) {
     if (!session || !samples || sample_count == 0) return -1;
     if (!session->running.load(std::memory_order_relaxed)) return -2;
+    if (session->use_native_driver) {
+        return session->PushNativePcm(samples, sample_count);
+    }
     session->PushSamples(samples, sample_count);
     return 0;
 }

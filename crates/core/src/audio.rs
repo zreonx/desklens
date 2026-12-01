@@ -4,6 +4,8 @@ use std::ffi::{CStr, CString, c_char, c_void};
 
 use crate::vcam::find_controller_dll;
 
+pub const NATIVE_MIC_DEVICE_ID: &str = "__desklens_native_mic__";
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct DeskLensAudioDeviceInfoRaw {
@@ -32,6 +34,7 @@ pub struct AudioDeviceInfo {
     pub is_default: bool,
 }
 
+type FnHasNativeMic = unsafe extern "C" fn() -> u32;
 type FnListDevices = unsafe extern "C" fn(*mut DeskLensAudioDeviceInfoRaw, u32, *mut u32) -> i32;
 type FnCreateAudio = unsafe extern "C" fn(*const c_char, u32, u32) -> *mut c_void;
 type FnPushPcm16 = unsafe extern "C" fn(*mut c_void, *const i16, u32) -> i32;
@@ -39,6 +42,21 @@ type FnSetGain = unsafe extern "C" fn(*mut c_void, f32);
 type FnSetMuted = unsafe extern "C" fn(*mut c_void, u32);
 type FnGetLevel = unsafe extern "C" fn(*mut c_void) -> u32;
 type FnDestroyAudio = unsafe extern "C" fn(*mut c_void);
+
+pub fn has_native_mic_driver() -> bool {
+    let Some(dll_path) = find_controller_dll() else {
+        return false;
+    };
+    let Ok(lib) = (unsafe { Library::new(&dll_path) }) else {
+        return false;
+    };
+    unsafe {
+        let Ok(fn_has) = lib.get::<Symbol<FnHasNativeMic>>(b"desklens_audio_has_native_mic") else {
+            return false;
+        };
+        fn_has() != 0
+    }
+}
 
 fn cstr_to_string(buf: &[c_char]) -> String {
     unsafe {
@@ -126,7 +144,7 @@ impl AudioOutput {
             let session = fn_create(c_id.as_ptr(), sample_rate, channels);
             if session.is_null() {
                 let msg = if device_id.is_empty() {
-                    "No Virtual Audio Cable detected (install VB-Cable or pick a playback device)."
+                    "No DeskLens Virtual Mic driver or Virtual Audio Cable detected."
                 } else {
                     "Failed to open selected audio output device."
                 };

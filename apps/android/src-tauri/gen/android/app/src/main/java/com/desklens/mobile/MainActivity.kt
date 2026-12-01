@@ -29,6 +29,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 class MainActivity : TauriActivity() {
     private var rootContainer: FrameLayout? = null
@@ -38,6 +39,9 @@ class MainActivity : TauriActivity() {
     private var displayListener: DisplayManager.DisplayListener? = null
     private var orientationListener: OrientationEventListener? = null
     private var lastTiltBucket: Int = 0
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DeskLensBridge").apply { isDaemon = true }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val bgDark = Color.parseColor("#0B0F17")
@@ -250,6 +254,7 @@ class MainActivity : TauriActivity() {
         val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         displayListener?.let { dm?.unregisterDisplayListener(it) }
         StreamClient.disconnect(null)
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -338,8 +343,10 @@ class MainActivity : TauriActivity() {
             runOnUiThread {
                 if (!enabled) {
                     StreamClient.setDesiredMicEnabled(false)
-                    AudioEngine.stop()
                     emitMicState(false)
+                    ioExecutor.execute {
+                        AudioEngine.stop()
+                    }
                     return@runOnUiThread
                 }
                 runWithMicPermission { granted ->
@@ -347,9 +354,16 @@ class MainActivity : TauriActivity() {
                         StreamClient.setDesiredMicEnabled(true)
                         if (StreamClient.isConnected()) {
                             DeskLensForegroundService.start(this@MainActivity)
-                            AudioEngine.start(this@MainActivity)
+                            ioExecutor.execute {
+                                val started = AudioEngine.start(this@MainActivity)
+                                if (!started) {
+                                    StreamClient.setDesiredMicEnabled(false)
+                                }
+                                emitMicState(started)
+                            }
+                        } else {
+                            emitMicState(true)
                         }
-                        emitMicState(true)
                     } else {
                         StreamClient.setDesiredMicEnabled(false)
                         emitMicState(false)
