@@ -20,7 +20,7 @@ extern "C" {
 typedef struct DeskLensAudioDeviceInfo {
     char id[256];
     char name[128];
-    uint32_t is_virtual_cable;
+    uint32_t is_native_driver;
     uint32_t is_default;
 } DeskLensAudioDeviceInfo;
 

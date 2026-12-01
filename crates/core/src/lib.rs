@@ -786,8 +786,7 @@ impl DeskLensHost {
 
         let mic_native_driver_active = audio_devices
             .iter()
-            .any(|d| d.id == audio::NATIVE_MIC_DEVICE_ID)
-            && (cfg.mic_device_id.is_empty() || cfg.mic_device_id == audio::NATIVE_MIC_DEVICE_ID);
+            .any(|d| d.id == audio::NATIVE_MIC_DEVICE_ID || d.is_native_driver);
 
         HostStatus {
             host_name: cfg.host_name,
@@ -1063,29 +1062,18 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-fn resolve_mic_route(selected_id: &str, devices: &[audio::AudioDeviceInfo]) -> (String, String) {
-    let chosen = if selected_id.is_empty() {
-        devices
-            .iter()
-            .find(|d| d.id == audio::NATIVE_MIC_DEVICE_ID)
-            .or_else(|| devices.iter().find(|d| d.is_virtual_cable))
+fn resolve_mic_route(_selected_id: &str, devices: &[audio::AudioDeviceInfo]) -> (String, String) {
+    let chosen = devices
+        .iter()
+        .find(|d| d.id == audio::NATIVE_MIC_DEVICE_ID || d.is_native_driver);
+    if chosen.is_some() {
+        (
+            "DeskLens Microphone".to_string(),
+            "DeskLens Microphone".to_string(),
+        )
     } else {
-        devices.iter().find(|d| d.id == selected_id)
-    };
-    let Some(dev) = chosen else {
-        return (String::new(), String::new());
-    };
-    let lower = dev.name.to_ascii_lowercase();
-    let capture_hint = if dev.id == audio::NATIVE_MIC_DEVICE_ID || lower.contains("desklens microphone") {
-        "DeskLens Microphone".to_string()
-    } else if lower.contains("cable input") {
-        "CABLE Output (VB-Audio Virtual Cable)".to_string()
-    } else if lower.contains("voicemeeter") {
-        "VoiceMeeter Output".to_string()
-    } else {
-        String::new()
-    };
-    (dev.name.clone(), capture_hint)
+        (String::new(), String::new())
+    }
 }
 
 #[cfg(test)]
@@ -1109,7 +1097,7 @@ mod tests {
             require_password: true,
             password: "cam-secret".to_string(),
             minimize_to_tray: false,
-            mic_device_id: "cable-id".to_string(),
+            mic_device_id: audio::NATIVE_MIC_DEVICE_ID.to_string(),
             mic_gain: 1.5,
             mic_muted: true,
         };
@@ -1275,40 +1263,19 @@ mod tests {
     }
 
     #[test]
-    fn resolve_mic_route_maps_virtual_cables() {
-        let devs = vec![
-            audio::AudioDeviceInfo {
-                id: "spk".to_string(),
-                name: "Speakers (Realtek)".to_string(),
-                is_virtual_cable: false,
-                is_default: true,
-            },
-            audio::AudioDeviceInfo {
-                id: "vb".to_string(),
-                name: "CABLE Input (VB-Audio Virtual Cable)".to_string(),
-                is_virtual_cable: true,
-                is_default: false,
-            },
-        ];
-        let (out, cap) = resolve_mic_route("", &devs);
-        assert_eq!(out, "CABLE Input (VB-Audio Virtual Cable)");
-        assert_eq!(cap, "CABLE Output (VB-Audio Virtual Cable)");
+    fn resolve_mic_route_uses_desklens_microphone() {
+        let (out_empty, cap_empty) = resolve_mic_route("", &[]);
+        assert_eq!(out_empty, "");
+        assert_eq!(cap_empty, "");
 
-        let (out2, cap2) = resolve_mic_route("spk", &devs);
-        assert_eq!(out2, "Speakers (Realtek)");
-        assert_eq!(cap2, "");
-
-        let devs_with_native = vec![
-            audio::AudioDeviceInfo {
-                id: audio::NATIVE_MIC_DEVICE_ID.to_string(),
-                name: "DeskLens Microphone (Native Driver)".to_string(),
-                is_virtual_cable: true,
-                is_default: false,
-            },
-            devs[1].clone(),
-        ];
-        let (out3, cap3) = resolve_mic_route("", &devs_with_native);
-        assert_eq!(out3, "DeskLens Microphone (Native Driver)");
-        assert_eq!(cap3, "DeskLens Microphone");
+        let devs_with_native = vec![audio::AudioDeviceInfo {
+            id: audio::NATIVE_MIC_DEVICE_ID.to_string(),
+            name: "DeskLens Microphone".to_string(),
+            is_native_driver: true,
+            is_default: false,
+        }];
+        let (out, cap) = resolve_mic_route("", &devs_with_native);
+        assert_eq!(out, "DeskLens Microphone");
+        assert_eq!(cap, "DeskLens Microphone");
     }
 }

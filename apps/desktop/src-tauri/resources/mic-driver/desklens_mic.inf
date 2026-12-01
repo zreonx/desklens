@@ -5,7 +5,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderName%
-DriverVer=12/01/2026,0.2.1.0
+DriverVer=12/01/2026,0.2.2.0
 CatalogFile=desklens_mic.cat
 PnpLockdown=1
 

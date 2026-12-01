@@ -11,7 +11,7 @@ pub const NATIVE_MIC_DEVICE_ID: &str = "__desklens_native_mic__";
 struct DeskLensAudioDeviceInfoRaw {
     id: [c_char; 256],
     name: [c_char; 128],
-    is_virtual_cable: u32,
+    is_native_driver: u32,
     is_default: u32,
 }
 
@@ -20,7 +20,7 @@ impl Default for DeskLensAudioDeviceInfoRaw {
         Self {
             id: [0; 256],
             name: [0; 128],
-            is_virtual_cable: 0,
+            is_native_driver: 0,
             is_default: 0,
         }
     }
@@ -30,7 +30,7 @@ impl Default for DeskLensAudioDeviceInfoRaw {
 pub struct AudioDeviceInfo {
     pub id: String,
     pub name: String,
-    pub is_virtual_cable: bool,
+    pub is_native_driver: bool,
     pub is_default: bool,
 }
 
@@ -89,7 +89,7 @@ pub fn list_devices() -> Vec<AudioDeviceInfo> {
             .map(|r| AudioDeviceInfo {
                 id: cstr_to_string(&r.id),
                 name: cstr_to_string(&r.name),
-                is_virtual_cable: r.is_virtual_cable != 0,
+                is_native_driver: r.is_native_driver != 0,
                 is_default: r.is_default != 0,
             })
             .collect()
@@ -143,12 +143,10 @@ impl AudioOutput {
 
             let session = fn_create(c_id.as_ptr(), sample_rate, channels);
             if session.is_null() {
-                let msg = if device_id.is_empty() {
-                    "No DeskLens Virtual Mic driver or Virtual Audio Cable detected."
-                } else {
-                    "Failed to open selected audio output device."
-                };
-                return Err(msg.to_string());
+                return Err(
+                    "DeskLens Microphone driver is not installed yet (build & sign desklens_mic.sys)."
+                        .to_string(),
+                );
             }
 
             Ok(Self {

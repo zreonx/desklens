@@ -231,11 +231,8 @@
               <span id="micGainVal" class="section-meta tabular mic-pct">100%</span>
             </div>
 
-            <select id="micDeviceSelect" class="select" aria-label="Microphone output device">
-              <option value="">Auto (Virtual Audio Cable)</option>
-            </select>
-            <p id="micRouteInfo" class="mic-route"></p>
-            <p id="micHint" class="mic-hint">Windows requires a signed kernel driver for native virtual mics; DeskLens routes 48 kHz PCM audio via Virtual Audio Cable.</p>
+            <p id="micRouteInfo" class="mic-route hidden"></p>
+            <p id="micHint" class="mic-hint">DeskLens streams 48 kHz mono PCM directly to DeskLens Microphone.</p>
           </div>
 
           <div class="vcam-footer">

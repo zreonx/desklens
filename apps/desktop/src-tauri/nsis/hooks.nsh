@@ -32,6 +32,10 @@
   !insertmacro DESKLENS_EXEC_HIDDEN '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="DeskLens Discovery"'
   !insertmacro DESKLENS_EXEC_HIDDEN '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="DeskLens Local Host" dir=in action=allow protocol=TCP localport=9886 profile=private'
   !insertmacro DESKLENS_EXEC_HIDDEN '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="DeskLens Discovery" dir=in action=allow protocol=UDP localport=9887 profile=private'
+
+  ; Make uninstalling 1-click silent (no wizard UI, no CMD popups)
+  WriteRegStr HKLM "${UNINSTKEY}" "UninstallString" '$\"$INSTDIR\uninstall.exe$\" /S'
+  WriteRegStr HKLM "${UNINSTKEY}" "QuietUninstallString" '$\"$INSTDIR\uninstall.exe$\" /S'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -45,4 +49,8 @@
   ${EndIf}
   !insertmacro DESKLENS_EXEC_HIDDEN '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="DeskLens Local Host"'
   !insertmacro DESKLENS_EXEC_HIDDEN '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="DeskLens Discovery"'
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  SetAutoClose true
 !macroend

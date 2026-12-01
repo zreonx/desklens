@@ -2,7 +2,8 @@ param(
     [ValidateSet("Release", "Debug")]
     [string]$Configuration = "Release",
     [string]$PackageOutDir = "",
-    [string]$CertThumbprint = ""
+    [string]$CertThumbprint = "",
+    [switch]$CreateWhqlCab
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,8 +44,10 @@ $wdkVersion = Find-WdkKitRoot
 if (-not $wdkVersion) {
     throw @"
 Windows Driver Kit (WDK 10/11) kernel headers (km\portcls.h) were not found on this machine.
-Install the matching Visual Studio C++ + WDK 11 SDK and rerun build-driver.ps1.
-See native\windows\virtual-mic\README.md for exact steps (including test-signing vs WHQL attestation signing).
+Install WDK 11 via:
+  winget install --id Microsoft.WindowsWDK.10.0.26100.6584
+and rerun build-driver.ps1.
+See native\windows\virtual-mic\README.md for test-signing vs Microsoft WHQL attestation signing steps.
 "@
 }
 
@@ -97,6 +100,33 @@ if ($CertThumbprint) {
     if (Test-Path (Join-Path $PackageOutDir "desklens_mic.cat")) {
         & $signtool sign /fd SHA256 /sha1 $CertThumbprint /tr http://timestamp.digicert.com /td SHA256 (Join-Path $PackageOutDir "desklens_mic.cat")
     }
+}
+
+if ($CreateWhqlCab) {
+    $ddfPath = Join-Path $Root "build\desklens_mic_whql.ddf"
+    $cabOutDir = Join-Path $Root "build"
+    New-Item -ItemType Directory -Force -Path $cabOutDir | Out-Null
+    $ddf = @"
+.OPTION EXPLICIT
+.Set CabinetNameTemplate=desklens_mic_whql.cab
+.Set DiskDirectoryTemplate=$cabOutDir
+.Set CompressionType=MSZIP
+.Set Cabinet=ON
+.Set Compress=ON
+"$(Join-Path $PackageOutDir 'desklens_mic.sys')"
+"$(Join-Path $PackageOutDir 'desklens_mic.inf')"
+"@
+    Set-Content -Path $ddfPath -Value $ddf -Encoding ASCII
+    Push-Location $cabOutDir
+    try {
+        & makecab.exe /F $ddfPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "makecab.exe failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+    Write-Host "Created WHQL attestation submission cabinet: $(Join-Path $cabOutDir 'desklens_mic_whql.cab')"
 }
 
 Write-Host "Packaged virtual mic driver files to $PackageOutDir"

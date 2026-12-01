@@ -8,7 +8,7 @@ DeskLens pairs a lightweight Android companion app with a Windows 11 Media Found
 
 - **Native Windows 11 Virtual Camera (`DeskLens Camera`):** Implemented as an in-process COM Media Foundation source (`DeskLensVirtualCameraSource.dll`) using `MFCreateVirtualCamera` with hardware-accelerated H.264 decoding (`desklens_vcam.dll`) and zero-copy shared-memory NV12 frame delivery.
 - **Wi-Fi/LAN & USB (ADB) Connectivity:** Automatic UDP discovery on port `9887`, TCP streaming on port `9886`, automatic `adb reverse` forwarding when USB debugging is enabled, and manual IP fallback.
-- **Phone Microphone Streaming:** Captures 48 kHz mono 16-bit PCM audio on Android and streams directly into the standalone **DeskLens Microphone** kernel driver (`\\.\DeskLensMic`) when installed, or automatically falls back to WASAPI virtual audio cables / selectable playback devices.
+- **Phone Microphone Streaming (`DeskLens Microphone`):** Captures 48 kHz mono 16-bit PCM audio on Android and streams directly into DeskLens’s own standalone WDM PortCls kernel virtual microphone driver (`\\.\DeskLensMic`)—no third-party audio software required.
 - **Remote Camera Controls:** Switch resolution (`480p`, `720p`, `1080p`), frame rate (`30` / `60 FPS`), lens (`Front` / `Back`), rotation (`Auto`, `0°`, `90°`, `180°`, `270°`), mirror mode, flashlight, and microphone from either phone or PC.
 - **Security & Tray Support:** Optional HMAC-SHA256 connection password protection and minimize-to-tray background operation.
 
@@ -17,8 +17,8 @@ DeskLens pairs a lightweight Android companion app with a Windows 11 Media Found
 | Component | Path | Purpose |
 | --- | --- | --- |
 | Wire Protocol | `crates/protocol` | Binary framing (`DLNS`), H.264 video & PCM16 audio packets, JSON control messages, HMAC auth |
-| Host Core | `crates/core` | TCP/UDP discovery server, ADB USB watcher, decode pipeline, WASAPI audio host |
-| Native Virtual Camera & Audio | `native/windows/virtual-camera` | `DeskLensVirtualCameraSource.dll` (MF virtual camera) & `desklens_vcam.dll` (H.264 MFT + `\\.\DeskLensMic` / WASAPI audio) |
+| Host Core | `crates/core` | TCP/UDP discovery server, ADB USB watcher, decode pipeline, `DeskLens Microphone` audio host |
+| Native Virtual Camera & Audio | `native/windows/virtual-camera` | `DeskLensVirtualCameraSource.dll` (MF virtual camera) & `desklens_vcam.dll` (H.264 MFT + `\\.\DeskLensMic` audio) |
 | Native Virtual Microphone | `native/windows/virtual-mic` | Standalone WDM PortCls WaveRT kernel driver (`desklens_mic.sys`), INF, and PnP installer (`desklens_mic_install.exe`) |
 | Windows Desktop App | `apps/desktop` | Tauri v2 desktop host UI and system tray integration |
 | Android Mobile App | `apps/android` | Tauri v2 + native Kotlin `Camera2`/`MediaCodec` H.264 & `AudioRecord` streamer |
@@ -34,18 +34,17 @@ DeskLens pairs a lightweight Android companion app with a Windows 11 Media Found
 2. Connect your phone to the same Wi-Fi/LAN as your PC (or plug in via USB with **USB Debugging** enabled).
 3. Open **DeskLens**, choose your preferred resolution/FPS/rotation/microphone preset, and tap your PC from the list.
 
-### 3. Phone Microphone Setup (Optional)
+### 3. Standalone DeskLens Microphone Setup
 
-#### Standalone DeskLens Virtual Microphone vs. WASAPI Fallback
-Windows 11 provides a user-mode virtual camera API (`MFCreateVirtualCamera`), which lets DeskLens create **DeskLens Camera** without a kernel driver. Creating a standalone **DeskLens Microphone** endpoint requires a kernel-mode WDM PortCls WaveRT driver (`desklens_mic.sys`), provided in [`native/windows/virtual-mic`](native/windows/virtual-mic/README.md). Because Windows Secure Boot requires EV/WHQL Microsoft Attestation signing to load kernel `.sys` drivers on end-user machines, `desklens_vcam.dll` probes `\\.\DeskLensMic` first and automatically falls back to WASAPI virtual cables when the signed kernel driver isn't installed yet.
+Windows 11 provides a user-mode virtual camera API (`MFCreateVirtualCamera`) for **DeskLens Camera**, while standalone audio capture endpoints require a WDM PortCls WaveRT kernel driver (`desklens_mic.sys`), included in [`native/windows/virtual-mic`](native/windows/virtual-mic/README.md). Once compiled and WHQL-signed with WDK and bundled into `DeskLens_<version>_x64-setup.exe`, the installer registers **DeskLens Microphone** automatically alongside **DeskLens Camera**.
 
 #### Audio Specifications
 - **Capture (Android):** 48 kHz, 16-bit PCM, Mono (`768 kbps`), 20 ms frames using Android `VOICE_COMMUNICATION` (with hardware acoustic echo cancellation and automatic fallback to `MIC`).
-- **Playback / Driver (Windows):** Direct IOCTL streaming into `\\.\DeskLensMic` (200 ms spinlock ring buffer, 80 ms latency cap, 10 ms DPC WaveRT pump) or event-driven shared-mode WASAPI with live RMS level meter, mute toggle, and `0%–200%` gain boost.
+- **Kernel Driver (Windows):** Direct IOCTL streaming into `\\.\DeskLensMic` (200 ms spinlock ring buffer, 80 ms latency cap, 10 ms DPC WaveRT pump) with live RMS level meter, mute toggle, and `0%–200%` gain boost.
 
-#### Setup Steps
-1. **Option A — Standalone Native Driver:** Build & sign `desklens_mic.sys` (see [`native/windows/virtual-mic/README.md`](native/windows/virtual-mic/README.md)) and install with `desklens_mic_install.exe install`. Discord, OBS, Zoom, and Windows Settings will show **DeskLens Microphone** directly with no third-party software needed.
-2. **Option B — Fallback Mode (no kernel driver installed):** Install a signed virtual audio loopback such as [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (or select any output device in DeskLens).
+#### Usage Steps
+1. Install WDK 11, compile/sign `desklens_mic.sys` via `.\native\windows\virtual-mic\build-driver.ps1 -Configuration Release -CreateWhqlCab` (see [`native/windows/virtual-mic/README.md`](native/windows/virtual-mic/README.md)), and build the unified DeskLens installer.
+2. Select **DeskLens Microphone** directly as your input device in Discord, OBS, Zoom, or Windows Settings.
 3. Toggle **Microphone** on from either the Android app (`Mic On`) or the Windows DeskLens host (`Mic: On`).
 
 ## Building from Source

@@ -4,7 +4,6 @@ const { listen } = window.__TAURI__.event;
 let currentStatus = null;
 let dirtyPassword = false;
 let dirtyGain = false;
-let lastAudioDevicesSig = "";
 
 const el = (id) => document.getElementById(id);
 
@@ -136,7 +135,6 @@ function applyStatus(s) {
   const micLevelPct = el("micLevelPct");
   const micGainSlider = el("micGainSlider");
   const micGainVal = el("micGainVal");
-  const micSelect = el("micDeviceSelect");
   const micRouteInfo = el("micRouteInfo");
   const micHint = el("micHint");
 
@@ -165,39 +163,8 @@ function applyStatus(s) {
       ? (micMuted ? `Muted · ${srKhz}` : `Live · ${srKhz} ${chLabel}${kbpsPart}`)
       : "Standby";
 
-  const devs = Array.isArray(s.audio_devices) ? s.audio_devices : [];
-  const hasNative = devs.some((d) => d.id === "__desklens_native_mic__");
-  const sig = devs.map((d) => `${d.id}|${d.name}|${d.is_virtual_cable}`).join(";;");
-  if (sig !== lastAudioDevicesSig) {
-    lastAudioDevicesSig = sig;
-    const hasCable = devs.some((d) => d.is_virtual_cable);
-    micSelect.innerHTML = "";
-    const autoOpt = document.createElement("option");
-    autoOpt.value = "";
-    autoOpt.textContent = hasNative
-      ? "Auto (DeskLens Microphone)"
-      : hasCable
-        ? "Auto (Virtual Audio Cable)"
-        : "Auto (No virtual mic detected)";
-    micSelect.appendChild(autoOpt);
-    for (const d of devs) {
-      const opt = document.createElement("option");
-      opt.value = d.id;
-      const needsTag = d.is_virtual_cable && !/virtual|cable|native/i.test(d.name);
-      opt.textContent = needsTag ? `${d.name} (Virtual Cable)` : d.name;
-      micSelect.appendChild(opt);
-    }
-  }
-  const desiredDev = s.mic_device_id || "";
-  if (micSelect.value !== desiredDev) {
-    micSelect.value = desiredDev;
-  }
-
-  if (s.mic_capture_hint) {
-    micRouteInfo.textContent = `App input: Select "${s.mic_capture_hint}" in Discord, OBS, or Zoom.`;
-    micRouteInfo.classList.remove("hidden");
-  } else if (s.mic_output_device_name) {
-    micRouteInfo.textContent = `Output: ${s.mic_output_device_name}`;
+  if (s.mic_native_driver_active) {
+    micRouteInfo.textContent = 'Select "DeskLens Microphone" as your input in Discord, OBS, or Zoom.';
     micRouteInfo.classList.remove("hidden");
   } else {
     micRouteInfo.textContent = "";
@@ -209,16 +176,12 @@ function applyStatus(s) {
     micHint.classList.add("is-error");
   } else {
     micHint.classList.remove("is-error");
-    const hasCable = devs.some((d) => d.is_virtual_cable);
-    if (s.mic_native_driver_active || hasNative) {
+    if (s.mic_native_driver_active) {
       micHint.textContent =
-        "Standalone DeskLens Microphone driver detected; 48 kHz PCM audio streams directly into Windows capture apps.";
-    } else if (hasCable) {
-      micHint.textContent =
-        "Native kernel driver not installed; DeskLens falls back cleanly by streaming 48 kHz PCM into your Virtual Audio Cable.";
+        "DeskLens Microphone driver ready · 48 kHz mono PCM direct stream.";
     } else {
       micHint.textContent =
-        "Install the WHQL-signed DeskLens Virtual Mic driver (or VB-Audio Virtual Cable / pick an output device) to route phone audio.";
+        "DeskLens Microphone driver (desklens_mic.sys) is not installed yet. Build & WHQL-sign it with WDK to enable standalone microphone capture.";
     }
   }
 }
@@ -389,16 +352,8 @@ async function saveMicSettings(deviceId, muted, gain) {
 
 el("micMuteBtn").addEventListener("click", async () => {
   const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
-  const devId = el("micDeviceSelect").value || "";
   const gain = currentStatus && typeof currentStatus.mic_gain === "number" ? currentStatus.mic_gain : 1.0;
-  await saveMicSettings(devId, !curMuted, gain);
-});
-
-el("micDeviceSelect").addEventListener("change", async () => {
-  const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
-  const devId = el("micDeviceSelect").value || "";
-  const gain = Number(el("micGainSlider").value) / 100.0;
-  await saveMicSettings(devId, curMuted, gain);
+  await saveMicSettings("", !curMuted, gain);
 });
 
 el("micGainSlider").addEventListener("input", () => {
@@ -409,9 +364,8 @@ el("micGainSlider").addEventListener("input", () => {
 el("micGainSlider").addEventListener("change", async () => {
   dirtyGain = false;
   const curMuted = Boolean(currentStatus && currentStatus.mic_muted);
-  const devId = el("micDeviceSelect").value || "";
   const gain = Number(el("micGainSlider").value) / 100.0;
-  await saveMicSettings(devId, curMuted, gain);
+  await saveMicSettings("", curMuted, gain);
 });
 
 async function bootstrap() {
